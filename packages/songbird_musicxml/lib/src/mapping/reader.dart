@@ -1141,7 +1141,7 @@ class _PartReader {
       types: types,
       voice: _voiceNumber(source.voice) ?? voice,
       staff: source.staff ?? staff,
-      placement: _placement(source.placement) ?? model.Placement.below,
+      placement: _placement(source.placement),
       sound: sound == null ? null : _readSound(sound),
     );
   }

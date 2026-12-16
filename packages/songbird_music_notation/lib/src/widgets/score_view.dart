@@ -34,7 +34,7 @@ class MusicScoreView extends StatefulWidget {
     Score score, {
     Key? key,
     EdgeInsets padding = const EdgeInsets.all(16),
-    double zoom = 1,
+    double zoom = ScoreController.defaultZoom,
   }) => _SelfContainedScoreView(
     key: key,
     score: score,

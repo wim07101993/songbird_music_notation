@@ -199,13 +199,32 @@ class Direction extends MusicalEvent {
     required this.types,
     super.voice,
     super.staff,
-    this.placement = Placement.below,
+    Placement? placement,
     this.sound,
-  });
+  }) : placement =
+           placement ??
+           (sound?.tempo != null ||
+                   types.any(
+                     (type) => switch (type) {
+                       MetronomeDirection() ||
+                       RehearsalDirection() ||
+                       SegnoDirection() ||
+                       CodaDirection() => true,
+                       _ => false,
+                     },
+                   )
+               ? Placement.above
+               : Placement.below);
 
   /// One direction can say several things at once.
   List<DirectionType> types;
 
+  /// The side of the staff the direction is printed on.
+  ///
+  /// Left unsaid, a tempo marking (a metronome mark, or words such as
+  /// "Allegro" that carry a playback tempo), a rehearsal mark, a segno or a
+  /// coda goes above the staff, where engravers put them; everything else
+  /// goes below.
   Placement placement;
 
   /// Playback information carried alongside, chiefly a tempo change.

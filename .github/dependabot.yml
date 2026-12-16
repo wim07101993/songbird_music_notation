@@ -1,0 +1,26 @@
+version: 2
+updates:
+  # The pub workspace: the root holds the shared lockfile, each member its own
+  # constraints, so every pubspec is listed.
+  - package-ecosystem: pub
+    directories:
+      - /
+      - /packages/*
+      - /example
+    schedule:
+      interval: weekly
+    groups:
+      # One pull request for the routine bumps, one per breaking upgrade.
+      pub-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

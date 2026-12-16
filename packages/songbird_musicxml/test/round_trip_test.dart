@@ -182,6 +182,75 @@ void main() {
     });
   });
 
+  group('a direction without a placement', () {
+    List<model.Direction> read(String directions) {
+      final source =
+          '''
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions></attributes>
+    $directions
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration>
+      <voice>1</voice><type>whole</type></note>
+  </measure></part>
+</score-partwise>
+''';
+      return const MusicXmlReader()
+          .readDocument(MusicXmlDocument.parse(source))
+          .score
+          .parts
+          .single
+          .measures
+          .single
+          .events
+          .whereType<model.Direction>()
+          .toList();
+    }
+
+    test('goes above the staff when it is a metronome mark', () {
+      final directions = read('''
+<direction><direction-type><metronome>
+  <beat-unit>quarter</beat-unit><per-minute>88</per-minute>
+</metronome></direction-type></direction>''');
+      expect(directions.single.placement, model.Placement.above);
+    });
+
+    test('goes above the staff when its words carry a tempo', () {
+      final directions = read('''
+<direction><direction-type><words>Allegro</words></direction-type>
+  <sound tempo="132"/></direction>''');
+      expect(directions.single.placement, model.Placement.above);
+    });
+
+    test('goes above the staff when it is a rehearsal mark, segno or coda', () {
+      final directions = read('''
+<direction><direction-type><rehearsal>A</rehearsal></direction-type></direction>
+<direction><direction-type><segno/></direction-type></direction>
+<direction><direction-type><coda/></direction-type></direction>''');
+      expect(directions, hasLength(3));
+      for (final direction in directions) {
+        expect(direction.placement, model.Placement.above);
+      }
+    });
+
+    test('goes below the staff when it is not a tempo marking', () {
+      final directions = read(
+        '''
+<direction><direction-type><dynamics><p/></dynamics></direction-type></direction>''',
+      );
+      expect(directions.single.placement, model.Placement.below);
+    });
+
+    test('keeps a placement the file does give', () {
+      final directions = read('''
+<direction placement="below"><direction-type><metronome>
+  <beat-unit>quarter</beat-unit><per-minute>88</per-minute>
+</metronome></direction-type></direction>''');
+      expect(directions.single.placement, model.Placement.below);
+    });
+  });
+
   group('a slur between voices', () {
     // A part is written a voice at a time, so a slur from a note in one voice
     // to a note in another can be closed on the page before it is opened in

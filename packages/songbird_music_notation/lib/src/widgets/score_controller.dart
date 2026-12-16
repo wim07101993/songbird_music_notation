@@ -19,17 +19,17 @@ class ScoreController extends ChangeNotifier {
   ScoreController({
     required Score score,
     EngravingStyle? style,
-    double baseStaffSpace = 9,
-    double zoom = 1,
-    this.minZoom = 0.25,
-    this.maxZoom = 6,
+    double baseStaffSpace = defaultBaseStaffSpace,
+    double zoom = defaultZoom,
+    this.minZoom = defaultMinZoom,
+    this.maxZoom = defaultMaxZoom,
     this.maxPageWidth,
     this.deferRelayoutSlowerThan,
     SmuflFont? font,
   }) : _editor = ScoreEditor(score),
        _style = style ?? const EngravingStyle(),
        _baseStaffSpace = baseStaffSpace,
-       _zoom = zoom.clamp(0.25, 6),
+       _zoom = zoom.clamp(minZoom, maxZoom),
        _font = font ?? SmuflFont.bravuraFallback {
     _editorSubscription = _editor.changes.listen((_) {
       invalidateLayout();
@@ -40,6 +40,19 @@ class ScoreController extends ChangeNotifier {
     // widget that pushed the font down would be doing exactly that.
     if (font == null) unawaited(_loadDefaultFont());
   }
+
+  /// The smallest zoom a controller allows unless told otherwise.
+  static const defaultMinZoom = 0.25;
+
+  /// The largest zoom a controller allows unless told otherwise.
+  static const defaultMaxZoom = 6.0;
+
+  /// The zoom a controller starts at, and returns to on [resetZoom].
+  static const defaultZoom = 1.0;
+
+  /// The size of a staff space in logical pixels at a zoom of 1, unless told
+  /// otherwise.
+  static const defaultBaseStaffSpace = 9.0;
 
   Future<void> _loadDefaultFont() async {
     final loaded = await loadBravura();
@@ -230,7 +243,7 @@ class ScoreController extends ChangeNotifier {
 
   void zoomOut() => zoom = _zoom / 1.2;
 
-  void resetZoom() => zoom = 1;
+  void resetZoom() => zoom = defaultZoom;
 
   /// Sets the zoom so that a staff is [pixels] logical pixels tall.
   void setStaffHeight(double pixels) => zoom = pixels / (4 * _baseStaffSpace);
