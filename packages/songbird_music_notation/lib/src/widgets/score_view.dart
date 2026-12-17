@@ -1,6 +1,6 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/score_layout.dart';
 import 'package:songbird_music_notation/src/widgets/score_canvas.dart';

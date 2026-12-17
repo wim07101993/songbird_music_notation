@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart' hide Step;
+import 'package:material_ui/material_ui.dart' hide Step;
 
 import 'package:songbird_notation_example/score_workbench.dart';
 

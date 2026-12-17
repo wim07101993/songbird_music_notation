@@ -1136,14 +1136,18 @@ class _PartReader {
     if (offset != null) position = position + _duration(offset.value);
     if (position.isNegative) position = model.Fraction.zero;
 
-    return model.Direction(
+    // Without a placement in the file, the model picks the side the kind of
+    // direction belongs on: a tempo mark above, a dynamic below.
+    final direction = model.Direction(
       position: position,
       types: types,
       voice: _voiceNumber(source.voice) ?? voice,
       staff: source.staff ?? staff,
-      placement: _placement(source.placement),
       sound: sound == null ? null : _readSound(sound),
     );
+    final placement = _placement(source.placement);
+    if (placement != null) direction.placement = placement;
+    return direction;
   }
 
   model.DirectionType? _readDirectionType(dom.DirectionTypeItem item) {

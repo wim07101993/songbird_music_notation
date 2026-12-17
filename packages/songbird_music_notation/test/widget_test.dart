@@ -1,9 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart' hide Step;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' hide Step;
 import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_musicxml/songbird_musicxml.dart';
 import 'package:songbird_score/songbird_score.dart';

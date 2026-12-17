@@ -3,8 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
-import 'package:flutter/material.dart' hide Step;
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:material_ui/material_ui.dart' hide Step;
 import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_musicxml/songbird_musicxml.dart';
 import 'package:songbird_notation_example/theme_dialog.dart';

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:songbird_music_notation/src/layout/score_layout.dart';
 import 'package:songbird_music_notation/src/painting/score_painter.dart';
 import 'package:songbird_music_notation/src/widgets/score_controller.dart';

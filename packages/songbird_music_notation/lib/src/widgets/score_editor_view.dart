@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart' hide Step;
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart' hide Step;
 import 'package:songbird_music_notation/src/interaction/edit_actions.dart';
 import 'package:songbird_music_notation/src/layout/layout_elements.dart';
 import 'package:songbird_music_notation/src/layout/score_layout.dart';

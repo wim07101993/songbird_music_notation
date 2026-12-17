@@ -4,7 +4,7 @@
 // zoom, the transposition, the selection, the undo history — so the toolbar,
 // a keyboard shortcut and a pinch gesture all move the same state. Swap
 // `MusicScoreEditor` for `MusicScoreView` for a score that is only read.
-import 'package:flutter/material.dart' hide Step;
+import 'package:material_ui/material_ui.dart' hide Step;
 
 import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_score/demo.dart';

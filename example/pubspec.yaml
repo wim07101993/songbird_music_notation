@@ -5,6 +5,7 @@ version: 0.1.0
 
 environment:
   sdk: ^3.9.0
+  flutter: ">=3.47.0"
 
 resolution: workspace
 
@@ -12,6 +13,7 @@ dependencies:
   file_selector: ^1.0.3
   flutter:
     sdk: flutter
+  material_ui: ^1.14.0
   songbird_music_notation: ^0.1.0
   songbird_musicxml: ^0.1.0
   songbird_score: ^0.1.0

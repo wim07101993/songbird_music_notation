@@ -1,8 +1,8 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_score/demo.dart';
 import 'package:songbird_smufl/songbird_smufl.dart';

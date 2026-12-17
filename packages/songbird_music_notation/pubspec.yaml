@@ -8,13 +8,14 @@ repository: https://github.com/wim07101993/songbird_music_notation
 
 environment:
   sdk: ^3.9.0
-  flutter: ">=3.24.0"
+  flutter: ">=3.47.0"
 
 resolution: workspace
 
 dependencies:
   flutter:
     sdk: flutter
+  material_ui: ^1.14.0
   songbird_score: ^0.1.0
   songbird_smufl: ^0.1.0
 

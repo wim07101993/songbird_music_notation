@@ -1,12 +1,9 @@
 version: 2
 updates:
-  # The pub workspace: the root holds the shared lockfile, each member its own
-  # constraints, so every pubspec is listed.
+  # The pub workspace. Pub only updates a workspace from its root, and from
+  # there it covers the constraints in every member's pubspec too.
   - package-ecosystem: pub
-    directories:
-      - /
-      - /packages/*
-      - /example
+    directory: /
     schedule:
       interval: weekly
     groups:

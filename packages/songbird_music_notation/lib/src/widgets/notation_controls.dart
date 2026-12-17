@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart' hide Step;
+import 'package:material_ui/material_ui.dart' hide Step;
 import 'package:songbird_music_notation/src/widgets/score_controller.dart';
 import 'package:songbird_score/songbird_score.dart';
 
