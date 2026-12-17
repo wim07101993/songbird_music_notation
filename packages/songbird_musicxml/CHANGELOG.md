@@ -1,3 +1,9 @@
+## 0.1.2
+
+- A `<direction>` without a `placement` attribute is placed by its kind:
+  tempo markings, rehearsal marks, segni and codas above the staff, everything
+  else below. An explicit placement in the file is kept as it is.
+
 ## 0.1.1
 
 - Moved to `xml` 7. `XmlName` is constructed through `XmlName.parts`

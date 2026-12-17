@@ -1,3 +1,7 @@
+## 0.1.2
+
+- No functional change; released alongside the other packages.
+
 ## 0.1.1
 
 - No functional change; released to exercise automated publishing.
