@@ -630,6 +630,8 @@ class _PartReader {
         dom.YesNo.no => false,
         null => null,
       },
+      parentheses:
+          source.noteheadElements.firstOrNull?.parentheses == dom.YesNo.yes,
       instrumentId: source.instrumentElements.firstOrNull?.id,
       color: source.color,
       // A file may write music that is played but not seen — the realisation
@@ -648,6 +650,29 @@ class _PartReader {
         for (final notations in source.notationsElements)
           for (final item in notations.items) ...?item.technical?.fretElements,
       ].firstOrNull?.value,
+      // The fingers, too, are told per notehead: every note of a chord is
+      // stopped by its own, and a number kept on the chord could not say
+      // which note it was for.
+      fingering: [
+        for (final notations in source.notationsElements)
+          for (final item in notations.items)
+            ...?item.technical?.fingeringElements,
+      ].firstOrNull?.value.trim(),
+      pluck: [
+        for (final notations in source.notationsElements)
+          for (final item in notations.items) ...?item.technical?.pluckElements,
+      ].firstOrNull?.value.trim(),
+      harmonic: switch ([
+        for (final notations in source.notationsElements)
+          for (final item in notations.items)
+            ...?item.technical?.harmonicElements,
+      ].firstOrNull) {
+        null => null,
+        final harmonic when harmonic.natural != null => model.Harmonic.natural,
+        final harmonic when harmonic.artificial != null =>
+          model.Harmonic.artificial,
+        _ => model.Harmonic.unspecified,
+      },
     );
 
     for (final tie in source.tieElements) {
@@ -686,6 +711,14 @@ class _PartReader {
               makeTime: grace.makeTime,
             ),
       cue: source.cueElements.isNotEmpty,
+      // A note can be printed small without being a cue: the size is said on
+      // its <type>, and it is still played.
+      size: switch (source.typeElements.firstOrNull?.size) {
+        dom.SymbolSize.cue => model.NoteSize.cue,
+        dom.SymbolSize.graceCue => model.NoteSize.graceCue,
+        dom.SymbolSize.large => model.NoteSize.large,
+        dom.SymbolSize.full || null => model.NoteSize.full,
+      },
       lyrics: _readLyrics(source),
       fermatas: _readFermatas(source),
     );
@@ -841,6 +874,7 @@ class _PartReader {
               number: slur.number ?? 1,
               orientation: _orientation(slur.orientation),
               placement: _placement(slur.placement),
+              lineStyle: _lineStyle(slur.lineType),
             ),
           );
         }
@@ -949,6 +983,14 @@ class _PartReader {
           if (item.tied != null) item.tied!,
     ];
     final drawsTie = tied.isNotEmpty;
+    // A note that ends one tie and begins the next has an element for each,
+    // and what is written on one of them says nothing about the other tie.
+    final stopping = tied
+        .where((tied) => tied.type == dom.TiedType.stop)
+        .firstOrNull;
+    final starting = tied
+        .where((tied) => tied.type == dom.TiedType.start)
+        .firstOrNull;
 
     if (stopsTie) {
       final open = _pendingTies.remove(key);
@@ -965,11 +1007,10 @@ class _PartReader {
             // usually written on the note the tie starts from, but a file is
             // free to write it on the one it ends at.
             orientation: _orientation(
-              open.orientation ?? tied.firstOrNull?.orientation,
+              open.orientation ?? stopping?.orientation,
             ),
-            placement: _placement(
-              open.placement ?? tied.firstOrNull?.placement,
-            ),
+            placement: _placement(open.placement ?? stopping?.placement),
+            lineStyle: _lineStyle(open.lineType ?? stopping?.lineType),
           ),
         );
       } else {
@@ -981,8 +1022,9 @@ class _PartReader {
         chord,
         note,
         drawsTie,
-        orientation: tied.firstOrNull?.orientation,
-        placement: tied.firstOrNull?.placement,
+        orientation: starting?.orientation,
+        placement: starting?.placement,
+        lineType: starting?.lineType,
       );
     }
   }
@@ -1271,6 +1313,27 @@ class _PartReader {
     if (item.segno != null) return const model.SegnoDirection();
     if (item.coda != null) return const model.CodaDirection();
 
+    final bracket = item.bracket;
+    if (bracket != null) {
+      return model.BracketDirection(
+        switch (bracket.type) {
+          dom.StartStopContinue.start => model.BracketType.start,
+          dom.StartStopContinue.stop => model.BracketType.stop,
+          dom.StartStopContinue.continueValue =>
+            model.BracketType.bracketContinue,
+        },
+        number: bracket.number ?? 1,
+        lineEnd: switch (bracket.lineEnd) {
+          dom.LineEnd.up => model.LineEnd.up,
+          dom.LineEnd.down => model.LineEnd.down,
+          dom.LineEnd.both => model.LineEnd.both,
+          dom.LineEnd.arrow => model.LineEnd.arrow,
+          dom.LineEnd.none => model.LineEnd.none,
+        },
+        lineStyle: _lineStyle(bracket.lineType),
+      );
+    }
+
     final name = item.elementName;
     return name == null ? null : model.UnknownDirection(name);
   }
@@ -1363,6 +1426,11 @@ class _PartReader {
   /// Fills in the notation a file left implicit.
   void _applyDerivedNotation() {
     final contexts = part.contextsPerMeasure();
+    // A file gives a note under an 8va the pitch it sounds at, and it is
+    // where the note is written, an octave lower, that turns its stem.
+    final spans = options.deriveStemDirections
+        ? model.DirectionSpans(part)
+        : null;
     for (var i = 0; i < part.measures.length; i++) {
       final measure = part.measures[i];
       final context = contexts[i];
@@ -1385,6 +1453,7 @@ class _PartReader {
             measure,
             clef: context.clefFor(staff),
             staff: staff,
+            spans: spans,
           );
         }
       }
@@ -1438,6 +1507,7 @@ class _PendingTie {
     this.drawsTie, {
     this.orientation,
     this.placement,
+    this.lineType,
   });
 
   final model.Chord chord;
@@ -1447,6 +1517,9 @@ class _PendingTie {
   /// Which way the file bowed the tie, written on the note it starts from.
   final dom.OverUnder? orientation;
   final dom.AboveBelow? placement;
+
+  /// Whether the file drew it whole or broken, written there too.
+  final dom.LineType? lineType;
 }
 
 // ------------------------------------------------------------- enum mapping
@@ -1511,6 +1584,14 @@ model.LineOrientation _orientation(dom.OverUnder? orientation) =>
       dom.OverUnder.under => model.LineOrientation.under,
       null => model.LineOrientation.auto,
     };
+
+/// A wavy line has no counterpart on a slur or a bracket in the model, and is
+/// drawn whole rather than left out.
+model.LineStyle _lineStyle(dom.LineType? type) => switch (type) {
+  dom.LineType.dashed => model.LineStyle.dashed,
+  dom.LineType.dotted => model.LineStyle.dotted,
+  dom.LineType.solid || dom.LineType.wavy || null => model.LineStyle.solid,
+};
 
 model.Syllabic _syllabic(dom.Syllabic syllabic) => switch (syllabic) {
   dom.Syllabic.single => model.Syllabic.single,

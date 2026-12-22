@@ -63,7 +63,8 @@ void main() {
       (element) =>
           element.glyph == NotationGlyphs.metronomeNote(NoteType.quarter),
     );
-    expect(beats, hasLength(1));
+    // One for the tempo the piece opens in, and one where the metre changes.
+    expect(beats, hasLength(2));
     final text = staff.elements.whereType<TextElement>().map(
       (element) => element.text,
     );
@@ -88,6 +89,209 @@ void main() {
       closeTo(beat.origin.dy - metrics.glyphBottom(beat.glyph) * 0.75, 0.01),
       reason: 'the words stand on the foot of the note, not above it',
     );
+  });
+
+  test('the dot of a dotted beat stands beside its notehead', () {
+    // "Dotted quarter = 58". The dot says the beat is half as long again, and
+    // it says so from beside the head of the note, as a dot does in the
+    // staff. Lifted to the middle of the stem it reads as a speck on the page.
+    final staff = wide.systems.single.staves.first;
+    final dot = staff.elements.whereType<GlyphElement>().singleWhere(
+      (element) => element.glyph == NotationGlyphs.metronomeDot,
+    );
+    final beat = staff.elements.whereType<GlyphElement>().singleWhere(
+      (element) =>
+          element.glyph == NotationGlyphs.metronomeNote(NoteType.quarter) &&
+          identical(element.owner, dot.owner),
+    );
+    final words = staff.elements.whereType<TextElement>().singleWhere(
+      (element) => identical(element.owner, dot.owner),
+    );
+    expect(words.text, ' = 58');
+
+    // The head of the note is drawn on the glyph's own origin.
+    expect(dot.origin.dy, beat.origin.dy);
+    expect(dot.scale, beat.scale);
+    // After the note and before the words, and near enough to the note to
+    // be read with it.
+    final noteRight =
+        beat.origin.dx + metrics.advanceWidth(beat.glyph) * beat.scale;
+    expect(dot.origin.dx, greaterThan(noteRight));
+    expect(dot.origin.dx, lessThan(noteRight + 0.5));
+    expect(
+      dot.origin.dx + metrics.advanceWidth(dot.glyph) * dot.scale,
+      lessThanOrEqualTo(words.bounds.left),
+    );
+  });
+
+  test('a beat that is not dotted has no dot', () {
+    final staff = wide.systems.single.staves.first;
+    final words = staff.elements.whereType<TextElement>().singleWhere(
+      (element) => element.text == ' = 88',
+    );
+    expect(
+      staff.elements.whereType<GlyphElement>().where(
+        (element) =>
+            element.glyph == NotationGlyphs.metronomeDot &&
+            identical(element.owner, words.owner),
+      ),
+      isEmpty,
+    );
+  });
+
+  group('words at the end of a system', () {
+    /// Four quarters with [text] written over the last of them.
+    Score scoreEndingIn(String text, {Placement? placement}) {
+      final part = Part(id: 'P1', name: 'Voice');
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(4, 4)
+        ..clefs[1] = Clef.treble;
+      for (var i = 0; i < 4; i++) {
+        measure.add(
+          Chord(
+            position: Fraction(i, 4),
+            rhythm: const RhythmicDuration(NoteType.quarter),
+            notes: [Note(pitch: Pitch.parse('C5'))],
+          ),
+        );
+      }
+      measure.add(
+        Direction(
+          position: Fraction(3, 4),
+          placement: placement,
+          types: [WordsDirection(text)],
+        ),
+      );
+      part.measures.add(measure);
+      return Score(parts: [part]);
+    }
+
+    TextElement wordsOf(ScoreLayout built, String text) => built
+        .systems
+        .single
+        .staves
+        .single
+        .elements
+        .whereType<TextElement>()
+        .singleWhere((element) => element.text == text);
+
+    test('end at the margin, not past it', () {
+      // "D.S. al Coda" is written at the last beat of the last measure, and
+      // set from there it runs off the paper.
+      const text = 'D.S. al Coda';
+      for (final placement in [Placement.above, Placement.below]) {
+        final built = LayoutEngine(
+          font: font,
+        ).layout(scoreEndingIn(text, placement: placement), width: 52);
+        final system = built.systems.single;
+        // The system is set to the full measure, so the staff ends on the
+        // margin.
+        expect(
+          system.left + system.width,
+          closeTo(built.size.width - const EngravingStyle().pageMargin, 0.001),
+        );
+        final words = wordsOf(built, text);
+        final beat = system.measures.single.xFor(Fraction(3, 4));
+        expect(words.bounds.right, lessThanOrEqualTo(system.width));
+        expect(words.bounds.right, greaterThan(system.width - 1));
+        // Moved back, that is: it would have begun at its note.
+        expect(words.bounds.left, lessThan(beat));
+      }
+    });
+
+    test('begin at their note when the line has room for them', () {
+      // A last system that stops short of the margin leaves white after it,
+      // and words may run into that: nothing cuts them off there.
+      const text = 'D.S. al Coda';
+      final built = LayoutEngine(
+        font: font,
+      ).layout(scoreEndingIn(text), width: 80);
+      final system = built.systems.single;
+      final words = wordsOf(built, text);
+      expect(
+        words.bounds.left,
+        closeTo(system.measures.single.xFor(Fraction(3, 4)), 0.01),
+      );
+      expect(words.bounds.right, greaterThan(system.width));
+      expect(
+        system.left + words.bounds.right,
+        lessThan(built.size.width - const EngravingStyle().pageMargin),
+      );
+    });
+
+    test('stay at their note in a measure longer than the page', () {
+      // A measure is never broken, so on a page too narrow for it the staff
+      // runs on past the margin. Held to the margin all the same, the words
+      // over a note out there were brought back to the head of the measure.
+      final part = Part(id: 'P1', name: 'Voice');
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(4, 4)
+        ..clefs[1] = Clef.treble;
+      for (var i = 0; i < 16; i++) {
+        measure.add(
+          Chord(
+            position: Fraction(i, 16),
+            rhythm: const RhythmicDuration(NoteType.sixteenth),
+            notes: [Note(pitch: Pitch.parse('C5'))],
+          ),
+        );
+      }
+      const text = 'dolce';
+      measure.add(
+        Direction(
+          position: Fraction(11, 16),
+          placement: Placement.below,
+          types: const [WordsDirection(text)],
+        ),
+      );
+      part.measures.add(measure);
+
+      final built = LayoutEngine(
+        font: font,
+      ).layout(Score(parts: [part]), width: 30);
+      final system = built.systems.single;
+      final margin = built.size.width - const EngravingStyle().pageMargin;
+      final note = system.measures.single.xFor(Fraction(11, 16));
+      expect(system.left + system.width, greaterThan(margin));
+      expect(system.left + note, greaterThan(margin));
+      final words = wordsOf(built, text);
+      expect(words.bounds.left, closeTo(note, 0.01));
+      expect(words.bounds.right, lessThanOrEqualTo(system.width));
+    });
+
+    test('are never moved off the left of the page to fit', () {
+      const text = 'Da Capo al Segno, e poi la Coda senza replica';
+      final built = LayoutEngine(
+        font: font,
+      ).layout(scoreEndingIn(text), width: 40);
+      expect(wordsOf(built, text).bounds.left, 0);
+    });
+
+    test('the showcase ends on one', () {
+      for (final built in [layout, wide]) {
+        final system = built.systems.last;
+        final words = system.staves.first.elements
+            .whereType<TextElement>()
+            .singleWhere((element) => element.text == 'D.S. al Coda');
+        expect(
+          system.left + words.bounds.right,
+          lessThanOrEqualTo(
+            built.size.width - const EngravingStyle().pageMargin + 0.001,
+          ),
+        );
+        expect(words.bounds.right, greaterThan(system.measures.last.musicLeft));
+      }
+      // On the narrow page the last system is set to the full measure, and
+      // the words had to be moved back to end with it.
+      final system = layout.systems.last;
+      final words = system.staves.first.elements
+          .whereType<TextElement>()
+          .singleWhere((element) => element.text == 'D.S. al Coda');
+      expect(words.bounds.right, lessThanOrEqualTo(system.width));
+      expect(words.bounds.right, greaterThan(system.width - 1));
+    });
   });
 
   test('a staccato dot sits under the middle of its notehead', () {
@@ -244,6 +448,62 @@ void main() {
       greaterThan(heads.map((h) => h.bounds.bottom).reduce(math.max) - 0.1),
     );
     expect(box.left, greaterThan(0));
+  });
+
+  test('a grace note ends before the accidental of the note after it', () {
+    // The run was laid straight before the head of the note it leads into,
+    // which is where that note's accidental stands.
+    final part = Part(id: 'P1', name: 'Piano');
+    final measure = Measure(number: '1');
+    measure.attributes
+      ..time = TimeSignature.simple(2, 4)
+      ..clefs[1] = Clef.treble;
+    measure
+      ..add(
+        Chord(
+          position: Fraction.zero,
+          rhythm: const RhythmicDuration(NoteType.quarter),
+          notes: [Note(pitch: Pitch.parse('A4'))],
+        ),
+      )
+      ..add(
+        Chord(
+          position: Fraction(1, 4),
+          rhythm: const RhythmicDuration(NoteType.eighth),
+          grace: const GraceInfo(),
+          notes: [Note(pitch: Pitch.parse('B4'))],
+        ),
+      )
+      ..add(
+        Chord(
+          position: Fraction(1, 4),
+          rhythm: const RhythmicDuration(NoteType.quarter),
+          notes: [
+            Note(
+              pitch: Pitch.parse('C#5'),
+              accidental: const Accidental(AccidentalType.sharp),
+            ),
+          ],
+        ),
+      );
+    part.measures.add(measure);
+
+    final staff = LayoutEngine(
+      font: font,
+    ).layout(Score(parts: [part]), width: 60).systems.single.staves.single;
+    final sharp = staff.elements.singleWhere(
+      (element) => element.role == ElementRole.accidental,
+    );
+    final heads =
+        staff.elements
+            .where((element) => element.role == ElementRole.notehead)
+            .toList()
+          ..sort((a, b) => a.bounds.left.compareTo(b.bounds.left));
+    expect(heads, hasLength(3));
+    expect((heads[1].owner! as Chord).isGrace, isTrue);
+    expect(heads[1].bounds.right, lessThan(sharp.bounds.left));
+    expect(heads[1].bounds.left, greaterThan(heads[0].bounds.right));
+    expect(sharp.bounds.right, lessThanOrEqualTo(heads[2].bounds.left));
   });
 
   test('a run of grace notes is given room for all of them', () {

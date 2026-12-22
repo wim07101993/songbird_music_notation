@@ -440,7 +440,7 @@ class _DemoScore {
     _DemoScore(
       'Awkward marks',
       0,
-      'Braces, C clefs, repeats, hairpins, a grand staff',
+      'Braces, C clefs, repeats, hairpins, an 8va, a barré, fingerings',
     ),
     _DemoScore('Orchestra · short', 16, '33 parts, a page or two'),
     _DemoScore('Orchestra · movement', 128, '33 parts, a short movement'),

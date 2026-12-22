@@ -3,10 +3,12 @@ import 'dart:math' as math;
 import 'package:flutter/painting.dart';
 import 'package:songbird_music_notation/src/layout/barline_metrics.dart';
 import 'package:songbird_music_notation/src/layout/chord_shape.dart';
+import 'package:songbird_music_notation/src/layout/chord_symbol.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';
 import 'package:songbird_music_notation/src/layout/layout_elements.dart';
+import 'package:songbird_music_notation/src/layout/multi_measure_rests.dart';
 import 'package:songbird_music_notation/src/layout/score_layout.dart';
 import 'package:songbird_music_notation/src/layout/spacing.dart';
 import 'package:songbird_music_notation/src/layout/staff_geometry.dart';
@@ -84,8 +86,11 @@ class StaffContentBuilder {
     required this.metrics,
     required this.spacing,
     required this.systemWidth,
+    required this.rightMargin,
     required this.lineCount,
     required this.spanners,
+    required this.directionSpans,
+    required this.multiMeasureRests,
     this.showsEndings = false,
   }) : _geometry = StaffGeometry(
          top: 0,
@@ -100,11 +105,24 @@ class StaffContentBuilder {
   final NotationMetrics metrics;
   final SpacingEngine spacing;
   final double systemWidth;
+
+  /// Where the page's right margin is, measured as everything here is from
+  /// the left end of the staff. A system set to the full measure ends on it;
+  /// the last system of a score may stop short of it.
+  final double rightMargin;
   final int lineCount;
 
   /// The part's slurs, ties and tuplets, indexed so this staff can find the
   /// ones it has to draw without reading the whole score's worth.
   final SpannerIndex spanners;
+
+  /// The part's 8va lines and brackets, each start paired with its stop, so
+  /// that this staff can draw a line whose other end is on another system and
+  /// knows which of its notes one of them moves.
+  final DirectionSpans directionSpans;
+
+  /// The runs of silent measures the score writes as one bar each.
+  final MultiMeasureRests multiMeasureRests;
 
   /// Whether volta brackets are drawn over this staff.
   ///
@@ -128,7 +146,9 @@ class StaffContentBuilder {
   /// the beams are drawn: a beamed note's stem is only as long as its beam
   /// turns out to need, and a mark placed clear of the provisional length is
   /// left inside the beam.
-  final List<({Chord chord, _ChordPlacement placement, bool shared})>
+  final List<
+    ({Chord chord, _ChordPlacement placement, bool shared, Measure measure})
+  >
   _pendingMarks = [];
 
   /// Lyrics and directions are held back until the notes are placed.
@@ -207,6 +227,13 @@ class StaffContentBuilder {
   // ---------------------------------------------------------------- measure
 
   void _drawMeasure(StaffMeasure entry) {
+    // A measure under the multi-measure rest of the one before it prints
+    // nothing of its own. The last of them still closes the bar: it is its
+    // barline the rest ends at.
+    if (multiMeasureRests.hides(entry.slot.index)) {
+      _drawBarline(entry);
+      return;
+    }
     final context = entry.context;
     final clef = context.clefFor(staffNumber);
 
@@ -259,13 +286,31 @@ class StaffContentBuilder {
       graceTotal[event.position] =
           (graceTotal[event.position] ?? 0) + _graceWidth(event);
     }
+    // Before the note itself is whatever that note has on its left, an
+    // accidental or the finger that stops it, and the run ends before that:
+    // it is the room the measure was given for it.
+    final inkAfterGraces = <Fraction, double>{};
+    for (final event in entry.measure.eventsOnStaff(staffNumber)) {
+      if (event is! Chord || event.isGrace || !event.takesSpace) continue;
+      if (!graceTotal.containsKey(event.position)) continue;
+      inkAfterGraces[event.position] = math.max(
+        inkAfterGraces[event.position] ?? 0,
+        spacing.inkLeftOf(event, entry.context, entry.measure, directionSpans),
+      );
+    }
     final graceCursor = <Fraction, double>{};
     for (final event in entry.measure.eventsOnStaff(staffNumber)) {
       if (event is! Chord || !event.isGrace) continue;
       final used = graceCursor[event.position] ?? 0.0;
-      graceOffsets[event] = used - graceTotal[event.position]!;
+      graceOffsets[event] =
+          used -
+          graceTotal[event.position]! -
+          (inkAfterGraces[event.position] ?? 0);
       graceCursor[event.position] = used + _graceWidth(event);
     }
+
+    final restLength = multiMeasureRests.lengthAt(entry.slot.index);
+    if (restLength != null) _drawMultiMeasureRest(entry, restLength);
 
     for (final event in entry.measure.eventsOnStaff(staffNumber)) {
       final eventX = entry.slot.xFor(event.position);
@@ -273,7 +318,9 @@ class StaffContentBuilder {
         case final Chord chord:
           _drawChord(chord, eventX + (graceOffsets[chord] ?? 0), entry);
         case final Rest rest:
-          _drawRest(rest, eventX, entry);
+          // The whole rest the file wrote in the first measure of a
+          // multi-measure rest is what the bar is drawn in place of.
+          if (restLength == null) _drawRest(rest, eventX, entry);
         case Direction():
           break; // Placed against the part rather than this staff.
         case final Harmony harmony:
@@ -391,10 +438,27 @@ class StaffContentBuilder {
     final directions = entry.measure.events.whereType<Direction>().toList()
       ..sort((a, b) => a.position.compareTo(b.position));
     for (final direction in directions) {
-      final home = direction.placement == Placement.above ? 1 : staffCount;
-      if (home != staffNumber) continue;
+      if (_staffPrinting(direction, staffCount) != staffNumber) continue;
+      // The end of a line is drawn with the line, from where it started.
+      if (directionSpans.onlyCloses(direction)) continue;
       _drawDirection(direction, entry.slot.xFor(direction.position), entry);
     }
+  }
+
+  /// The staff of the part [direction] is printed on.
+  ///
+  /// The top one for anything placed above and the bottom one for anything
+  /// below — except an 8va, which is not the instrument's but one hand's: it
+  /// says how to read the notes of the staff it is written over, and printed
+  /// over the other hand it would say that of the wrong notes.
+  int _staffPrinting(Direction direction, int staffCount) {
+    final movesNotes = direction.types.any(
+      (type) =>
+          type is OctaveShiftDirection &&
+          directionSpans.openedBy(direction, type) != null,
+    );
+    if (movesNotes) return direction.staff.clamp(1, staffCount);
+    return direction.placement == Placement.above ? 1 : staffCount;
   }
 
   double _drawClef(Clef clef, double x, {double scale = 1}) {
@@ -449,20 +513,35 @@ class StaffContentBuilder {
     return cursor + style.clefGap;
   }
 
+  /// The highest staff position a sharp of a key signature may take, for each
+  /// of the seven places a clef can put its C: on the middle line (alto), a
+  /// step below the staff's third space down (treble), and so on upwards
+  /// through tenor, soprano, baritone, mezzo-soprano and bass.
+  ///
+  /// A signature is written inside one octave of the staff, and which octave
+  /// is a convention per clef rather than something a rule produces: the
+  /// treble clef lets its G sharp stand above the top line, the tenor clef
+  /// starts its sharps low so they do not climb out of the staff.
+  static const List<int> _highestKeySharp = [8, 9, 8, 6, 7, 6, 7];
+
+  /// The same for flats, which sit a little lower in most clefs.
+  static const List<int> _highestKeyFlat = [6, 7, 8, 6, 5, 6, 5];
+
   /// Where an accidental of a key signature is drawn.
   ///
-  /// Signatures sit in a fixed band on the staff — sharps between the top line
-  /// and the second space from the bottom, flats a little lower — rather than
-  /// wherever the pitch happens to fall, and the band moves with the clef.
+  /// Signatures sit in a fixed band on the staff — one octave of it — rather
+  /// than wherever the pitch happens to fall, and the band moves with the
+  /// clef.
   int _keySignaturePosition(Step step, Clef clef, {required bool sharp}) {
-    final octave = clef.pitchAtStaffPosition(sharp ? 8 : 7).octave;
-    var position = clef.staffPositionOf(Pitch(step, octave));
-    final upperLimit = sharp ? 8 : 7;
-    final lowerLimit = sharp ? 2 : 1;
-    while (position > upperLimit) {
+    final middleC = clef.staffPositionOf(const Pitch(Step.c, 4));
+    final highest = (sharp
+        ? _highestKeySharp
+        : _highestKeyFlat)[(middleC - Clef.middleLinePosition) % 7];
+    var position = clef.staffPositionOf(Pitch(step, 4));
+    while (position > highest) {
       position -= 7;
     }
-    while (position < lowerLimit) {
+    while (position <= highest - 7) {
       position += 7;
     }
     return position;
@@ -538,6 +617,9 @@ class StaffContentBuilder {
 
     final barline = entry.measure.rightBarline;
     if (BarlineMetrics.yieldsToNext(part, entry.slot.index)) return;
+    // A multi-measure rest is one bar with one barline, after the last
+    // measure it stands for; the ones between are not printed.
+    if (multiMeasureRests.hides(entry.slot.index + 1)) return;
     final geometry = BarlineMetrics.of(barline, style, metrics);
     if (geometry.pieces.isEmpty) return;
     _drawBarlineAt(
@@ -609,14 +691,23 @@ class StaffContentBuilder {
     // one note, a voice kept for playback. Nothing of it is drawn — no stem,
     // no flag, no beam, and nothing hangs a slur from it either.
     if (!chord.isPrinted) return;
-    final clef = entry.context.clefFor(staffNumber);
-    if (clef.sign == ClefSign.tab) {
+    final staffClef = entry.context.clefFor(staffNumber);
+    if (staffClef.sign == ClefSign.tab) {
       _drawTabChord(chord, at);
       return;
     }
+    // A file gives every note the pitch it sounds at. Under an 8va that is an
+    // octave above where the note is written — the line is there so that the
+    // notes need not be — and drawn where it sounds, with the line over it as
+    // well, the passage would read an octave higher still.
+    final clef = staffClef.copyWith(
+      octaveChange:
+          staffClef.octaveChange +
+          directionSpans.octavesWrittenBelowSounding(chord),
+    );
     final scale = chord.isGrace
         ? style.graceNoteScale
-        : chord.cue
+        : chord.isCueSized
         ? style.cueNoteScale
         : 1.0;
     final shape = ChordShape.of(
@@ -647,6 +738,15 @@ class StaffContentBuilder {
     final placements = <Note, Offset>{};
     var lowest = double.negativeInfinity;
     var highest = double.infinity;
+
+    // A notehead in parentheses has one on each side of it, and what stands
+    // beside the chord — its accidentals on the left, its dots on the right —
+    // stands outside them.
+    const openParenthesis = NotationGlyphs.noteheadParenthesisLeft;
+    const closeParenthesis = NotationGlyphs.noteheadParenthesisRight;
+    final parenthesisGap = ChordShape.parenthesisGap * scale;
+    var parenthesisLeft = 0.0;
+    var parenthesisRight = 0.0;
 
     for (var i = 0; i < ordered.length; i++) {
       final note = ordered[i];
@@ -699,6 +799,53 @@ class StaffContentBuilder {
           owner: chord,
         ),
       );
+      if (note.parentheses) {
+        final headWidth = metrics.advanceWidth(glyph) * scale;
+        _elements
+          ..add(
+            GlyphElement(
+              glyph: openParenthesis,
+              // Placed by its ink: the glyph is drawn to the right of its
+              // origin, and it is its right edge that stands off the note.
+              origin: Offset(
+                noteX -
+                    parenthesisGap -
+                    metrics.glyphRight(openParenthesis) * scale,
+                y,
+              ),
+              role: ElementRole.parenthesis,
+              scale: scale,
+              size: metrics.glyphSize(openParenthesis) * scale,
+              aboveOrigin: metrics.glyphTop(openParenthesis) * scale,
+              color: _parseColor(note.color),
+              source: note,
+              owner: chord,
+            ),
+          )
+          ..add(
+            GlyphElement(
+              glyph: closeParenthesis,
+              origin: Offset(
+                noteX +
+                    headWidth +
+                    parenthesisGap -
+                    metrics.glyphLeft(closeParenthesis) * scale,
+                y,
+              ),
+              role: ElementRole.parenthesis,
+              scale: scale,
+              size: metrics.glyphSize(closeParenthesis) * scale,
+              aboveOrigin: metrics.glyphTop(closeParenthesis) * scale,
+              color: _parseColor(note.color),
+              source: note,
+              owner: chord,
+            ),
+          );
+        parenthesisLeft =
+            parenthesisGap + metrics.glyphSize(openParenthesis).width * scale;
+        parenthesisRight =
+            parenthesisGap + metrics.glyphSize(closeParenthesis).width * scale;
+      }
       placements[note] = Offset(noteX, y);
       lowest = math.max(lowest, y);
       highest = math.min(highest, y);
@@ -709,10 +856,12 @@ class StaffContentBuilder {
     // Accidentals stand left of the whole chord, and a second drawn across
     // the stem puts a notehead further left than the chord's own position:
     // measured from that position, the accidental was written over it.
-    final leftmost = placements.values.fold(
-      x,
-      (found, offset) => math.min(found, offset.dx),
-    );
+    final leftmost =
+        placements.values.fold(
+          x,
+          (found, offset) => math.min(found, offset.dx),
+        ) -
+        parenthesisLeft;
     _drawAccidentals(chord, clef, leftmost, scale, placements);
     // A chord that has stepped aside still puts its dots past the voice it
     // stepped out of the way of, which is the room the measure reserved for
@@ -720,7 +869,7 @@ class StaffContentBuilder {
     _drawAugmentationDots(
       chord,
       clef,
-      x + noteheadWidth * (aside ? 2 : 1),
+      x + noteheadWidth * (aside ? 2 : 1) + parenthesisRight,
       scale,
       placements,
     );
@@ -750,6 +899,7 @@ class StaffContentBuilder {
       chord: chord,
       placement: placement,
       shared: _sharesStaff(entry),
+      measure: entry.measure,
     ));
     _drawLyrics(chord, placement);
   }
@@ -880,18 +1030,55 @@ class StaffContentBuilder {
   ) {
     final columns = AccidentalColumns.forChord(chord, clef);
     if (columns.columnCount == 0) return;
+    // An accidental in parentheses is the three of them in a row, and takes
+    // the room of all three.
+    const open = NotationGlyphs.accidentalParenthesisLeft;
+    const close = NotationGlyphs.accidentalParenthesisRight;
+    final gap = style.accidentalGap * scale;
+
+    // A column is as wide as the widest accidental in it, and the next one
+    // out starts where it ends. Set back by its own width for each column
+    // nearer the notes, a narrow sharp is written under the parentheses of a
+    // flat that needed twice the room.
+    final columnWidths = List.filled(columns.columnCount, 0.0);
+    for (final entry in columns.columnOf.entries) {
+      final accidental = entry.key.accidental;
+      if (accidental == null || !placements.containsKey(entry.key)) continue;
+      var width = metrics.advanceWidth(
+        NotationGlyphs.accidental(accidental.type),
+      );
+      if (accidental.parentheses) {
+        width += metrics.advanceWidth(open) + metrics.advanceWidth(close);
+      }
+      columnWidths[entry.value] = math.max(
+        columnWidths[entry.value],
+        width * scale,
+      );
+    }
+
     for (final entry in columns.columnOf.entries) {
       final note = entry.key;
       final accidental = note.accidental;
       final placed = placements[note];
       if (accidental == null || placed == null) continue;
       final glyph = NotationGlyphs.accidental(accidental.type);
-      final width = metrics.advanceWidth(glyph) * scale;
-      final offset = (entry.value + 1) * (width + style.accidentalGap * scale);
-      _elements.add(
+      final before = accidental.parentheses
+          ? metrics.advanceWidth(open) * scale
+          : 0.0;
+      final after = accidental.parentheses
+          ? metrics.advanceWidth(close) * scale
+          : 0.0;
+      final signWidth = metrics.advanceWidth(glyph) * scale;
+      final width = before + signWidth + after;
+      // From the notes outwards, each against the right of its column.
+      var offset = gap + width;
+      for (var nearer = 0; nearer < entry.value; nearer++) {
+        offset += columnWidths[nearer] + gap;
+      }
+      void sign(SmuflGlyph glyph, double at) => _elements.add(
         GlyphElement(
           glyph: glyph,
-          origin: Offset(x - offset, placed.dy),
+          origin: Offset(at, placed.dy),
           role: ElementRole.accidental,
           scale: scale,
           size: metrics.glyphSize(glyph) * scale,
@@ -900,6 +1087,9 @@ class StaffContentBuilder {
           owner: chord,
         ),
       );
+      if (accidental.parentheses) sign(open, x - offset);
+      sign(glyph, x - offset + before);
+      if (accidental.parentheses) sign(close, x - offset + before + signWidth);
     }
   }
 
@@ -1008,6 +1198,241 @@ class StaffContentBuilder {
         shared: pending.shared,
       );
       _drawFermatas(pending.chord, pending.placement);
+    }
+    // After every chord's own marks rather than along with them: these stand
+    // outside whatever is already written at a note, and a fermata or an
+    // accent drawn afterwards would be drawn straight through them.
+    for (final pending in _pendingMarks) {
+      _drawTechniques(
+        pending.chord,
+        pending.placement,
+        shared: pending.shared,
+        measure: pending.measure,
+      );
+    }
+  }
+
+  /// How big a string number is drawn, next to the size the font cuts it at,
+  /// which is two spaces across.
+  static const double _stringNumberScale = 0.7;
+
+  /// Draws how the notes of [chord] are played: the fingers that stop and
+  /// pluck them, the strings they are on, the circle of a harmonic.
+  ///
+  /// The finger that stops a note is written at its notehead, which is where
+  /// a guitarist reads it: over the far end of the stem it is a figure about
+  /// the chord, and in a chord of three there is no telling whose. The rest
+  /// are stacked outside the chord, clear of its stem and of whatever it
+  /// already carries, each kind in the order of the notes it belongs to, so
+  /// that the string of the top note of a chord is the top string.
+  void _drawTechniques(
+    Chord chord,
+    _ChordPlacement placement, {
+    required bool shared,
+    required Measure measure,
+  }) {
+    if (placement.tablature) return;
+    final printed = [
+      for (final note in chord.sortedNotes)
+        if (placement.notePositions.containsKey(note)) note,
+    ];
+    final marked = printed.any(
+      (note) =>
+          note.harmonic != null ||
+          note.fingering != null ||
+          note.pluck != null ||
+          note.string != null,
+    );
+    if (!marked) return;
+
+    // Above the staff, where a player looks for them — except for the lower
+    // of two voices sharing a staff, whose marks go below with its stems or
+    // they are read as the upper voice's.
+    final above = !shared || placement.stemUp;
+    final centre = placement.x + placement.noteheadWidth / 2;
+    // Walking away from the staff: upwards that is from the lowest note to
+    // the highest, downwards the other way about.
+    final notes = above ? printed : printed.reversed.toList();
+
+    final reach = _drawnReach(
+      centre - 0.6,
+      centre + 0.6,
+      above: above,
+      ignoreTuplets: false,
+    );
+    var y = above
+        ? math.min(reach, _geometry.lineY(lineCount)) - style.articulationGap
+        : math.max(reach, _geometry.lineY(1)) + style.articulationGap;
+    const between = 0.2;
+
+    void sign(SmuflGlyph glyph, double scale, Note note) {
+      final box = metrics.glyphSize(glyph) * scale;
+      _elements.add(
+        GlyphElement(
+          glyph: glyph,
+          // By its own box, as the other small marks are: centred over the
+          // notehead and with its near edge on the line it was given.
+          origin: Offset(
+            centre - metrics.glyphLeft(glyph) * scale - box.width / 2,
+            y +
+                (above ? metrics.glyphBottom(glyph) : metrics.glyphTop(glyph)) *
+                    scale,
+          ),
+          role: ElementRole.technique,
+          scale: scale,
+          size: box,
+          aboveOrigin: metrics.glyphTop(glyph) * scale,
+          source: note,
+          owner: chord,
+        ),
+      );
+      y += (above ? -1 : 1) * (box.height + between);
+    }
+
+    // What the font has no sign for is set as words, at the height of the
+    // signs it stands among.
+    void words(String text, Note note, {bool italic = false}) {
+      final fontSize = style.textFontSize * 0.8;
+      final height = fontSize * 0.7;
+      final size = metrics.measureText(
+        text,
+        fontSize: fontSize,
+        italic: italic,
+      );
+      _elements.add(
+        TextElement(
+          text: text,
+          origin: Offset(centre, above ? y : y + height),
+          fontSize: fontSize,
+          alignment: TextAlignment.center,
+          italic: italic,
+          role: ElementRole.technique,
+          measuredWidth: size.width,
+          source: note,
+          owner: chord,
+        ),
+      );
+      y += (above ? -1 : 1) * (height + between);
+    }
+
+    // Nearest the note, the circle that says it is a harmonic: it changes
+    // what the note is, where the rest only say how to reach it.
+    for (final note in notes) {
+      if (note.harmonic != null) sign(NotationGlyphs.harmonic, 1, note);
+    }
+    for (final note in notes) {
+      final string = note.string;
+      if (string == null) continue;
+      final glyph = NotationGlyphs.stringNumber(string);
+      if (glyph == null) {
+        words('$string', note);
+      } else {
+        sign(glyph, _stringNumberScale, note);
+      }
+    }
+    for (final note in notes) {
+      final finger = note.pluck;
+      if (finger == null || finger.isEmpty) continue;
+      final glyph = NotationGlyphs.pluck(finger);
+      if (glyph == null) {
+        words(finger, note, italic: true);
+      } else {
+        sign(glyph, ChordShape.fingeringScale, note);
+      }
+    }
+
+    // The finger that stops a note, before its notehead and level with it.
+    // From the lowest note up, so that of two numbers that cannot stand one
+    // above the other it is the lower that keeps its place.
+    final scale = ChordShape.fingeringScale * placement.scale;
+    final gap = ChordShape.fingeringGap * placement.scale;
+    for (final note in printed) {
+      final finger = note.fingering;
+      final head = placement.notePositions[note];
+      if (finger == null || finger.isEmpty || head == null) continue;
+      final glyph = NotationGlyphs.fingering(finger);
+      final fontSize = style.textFontSize * 0.8 * placement.scale;
+      final box = glyph == null
+          ? Size(
+              metrics.measureText(finger, fontSize: fontSize).width,
+              fontSize * 0.7,
+            )
+          : metrics.glyphSize(glyph) * scale;
+
+      // Before whatever the note already has on that side: its accidental,
+      // a parenthesis, the end of a ledger line, the wavy line of a spread
+      // chord, the number of the note a second below, and the same of
+      // another voice sounding with it. Only that: what stands further left
+      // belongs to an earlier note, and a number moved past it is read as
+      // that note's. It is the room the measure gives a number that keeps
+      // the two apart.
+      var right = head.dx - gap;
+      for (var moved = true; moved;) {
+        moved = false;
+        final room = Rect.fromLTRB(
+          right - box.width,
+          head.dy - box.height / 2,
+          right,
+          head.dy + box.height / 2,
+        ).inflate(0.05);
+        for (final element in _elements) {
+          final owner = element.owner;
+          final inTheWay = switch (element.role) {
+            ElementRole.notehead ||
+            ElementRole.accidental ||
+            ElementRole.parenthesis ||
+            ElementRole.ledgerLine ||
+            ElementRole.arpeggio ||
+            ElementRole.technique =>
+              element.bounds.overlaps(room) &&
+                  owner is Chord &&
+                  owner.position == chord.position &&
+                  owner.isGrace == chord.isGrace &&
+                  measure.events.contains(owner),
+            _ => false,
+          };
+          if (!inTheWay) continue;
+          right = element.bounds.left - gap;
+          moved = true;
+          break;
+        }
+      }
+
+      if (glyph == null) {
+        _elements.add(
+          TextElement(
+            text: finger,
+            origin: Offset(right, head.dy + box.height / 2),
+            fontSize: fontSize,
+            alignment: TextAlignment.right,
+            role: ElementRole.technique,
+            measuredWidth: box.width,
+            source: note,
+            owner: chord,
+          ),
+        );
+      } else {
+        _elements.add(
+          GlyphElement(
+            glyph: glyph,
+            // Placed by its ink, which the font draws a little to the right
+            // of the origin and standing on it.
+            origin: Offset(
+              right - metrics.glyphRight(glyph) * scale,
+              head.dy +
+                  (metrics.glyphTop(glyph) + metrics.glyphBottom(glyph)) /
+                      2 *
+                      scale,
+            ),
+            role: ElementRole.technique,
+            scale: scale,
+            size: box,
+            aboveOrigin: metrics.glyphTop(glyph) * scale,
+            source: note,
+            owner: chord,
+          ),
+        );
+      }
     }
   }
 
@@ -1194,17 +1619,24 @@ class StaffContentBuilder {
         if (!event.isPrinted) continue;
         var top = double.infinity;
         var bottom = double.negativeInfinity;
+        // Where the chord is written, which under an 8va is not where the
+        // staff's clef alone would put it.
+        final written = clef.copyWith(
+          octaveChange:
+              clef.octaveChange +
+              directionSpans.octavesWrittenBelowSounding(event),
+        );
         for (final note in event.notes) {
           final pitch = note.displayPitch;
           if (pitch == null || !note.printObject) continue;
-          final centre = _geometry.yForPitch(pitch, clef);
+          final centre = _geometry.yForPitch(pitch, written);
           top = math.min(top, centre);
           bottom = math.max(bottom, centre);
         }
         if (top.isInfinite) continue;
         // Stem and flag included: a rest tucked under a notehead is still in
         // the way of what hangs from it.
-        final shape = ChordShape.of(event, clef, lineCount: lineCount);
+        final shape = ChordShape.of(event, written, lineCount: lineCount);
         if (shape.stemUp) {
           top -= style.stemLength;
         } else {
@@ -1287,6 +1719,87 @@ class StaffContentBuilder {
       );
     }
   }
+
+  /// Draws the bar that stands for [length] measures of rest, across the
+  /// measure of [entry], with the count over it.
+  ///
+  /// A heavy stroke along the middle line, closed at each end by a short
+  /// upright, and the number of measures above the staff in the figures a
+  /// time signature is written in — which is what tells a player at a glance
+  /// that it is a count and not a fingering.
+  void _drawMultiMeasureRest(StaffMeasure entry, int length) {
+    final slot = entry.slot;
+    final left = slot.musicLeft;
+    final right = slot.musicRight;
+    if (right <= left) return;
+    // What a click on the bar selects: the rest the file wrote there, when
+    // it wrote one on this staff.
+    final rest = entry.measure
+        .eventsOnStaff(staffNumber)
+        .whereType<Rest>()
+        .firstOrNull;
+    final Object source = rest ?? entry.measure;
+    final middle = _geometry.middle;
+
+    _elements.add(
+      LineElement(
+        from: Offset(left, middle),
+        to: Offset(right, middle),
+        thickness: style.lines.hBarThickness,
+        role: ElementRole.rest,
+        source: source,
+        owner: rest,
+      ),
+    );
+    for (final end in [left, right]) {
+      _elements.add(
+        LineElement(
+          from: Offset(end, middle - 1),
+          to: Offset(end, middle + 1),
+          thickness: style.lines.thinBarlineThickness,
+          role: ElementRole.rest,
+          source: source,
+          owner: rest,
+        ),
+      );
+    }
+
+    final digits = [
+      for (final digit in '$length'.split(''))
+        NotationGlyphs.timeSignatureDigit(int.parse(digit)),
+    ];
+    final width = digits.fold(
+      0.0,
+      (sum, digit) => sum + metrics.advanceWidth(digit) * _restCountScale,
+    );
+    var x = (left + right) / 2 - width / 2;
+    // Standing a little above the top line, by its own box: a time signature
+    // figure is drawn half above its origin and half below.
+    final foot = _geometry.lineY(lineCount) - _restCountGap;
+    for (final digit in digits) {
+      _elements.add(
+        GlyphElement(
+          glyph: digit,
+          origin: Offset(
+            x,
+            foot + metrics.glyphBottom(digit) * _restCountScale,
+          ),
+          role: ElementRole.rest,
+          scale: _restCountScale,
+          size: metrics.glyphSize(digit) * _restCountScale,
+          aboveOrigin: metrics.glyphTop(digit) * _restCountScale,
+          source: source,
+          owner: rest,
+        ),
+      );
+      x += metrics.advanceWidth(digit) * _restCountScale;
+    }
+  }
+
+  /// How big the count over a multi-measure rest is drawn, next to the same
+  /// figures in a time signature, and how far above the staff it stands.
+  static const double _restCountScale = 0.8;
+  static const double _restCountGap = 0.6;
 
   // ------------------------------------------------------------- directions
 
@@ -1389,6 +1902,9 @@ class StaffContentBuilder {
     // Chord symbols sit closest to the staff and the rest of the marks stack
     // outside them, which is the order a chart is read in.
     _drawChordSymbols(above);
+    // Before the directions of this system, which then find these in their
+    // way and stand clear of them like anything else already drawn.
+    _drawSpansContinued();
     _placeDirections(above: true, edge: above);
     _placeDirections(above: false, edge: below);
 
@@ -1543,8 +2059,9 @@ class StaffContentBuilder {
     if (_pendingChords.isEmpty) return;
     final fontSize = style.chordFontSize;
 
-    final pieces = [
-      for (final pending in _pendingChords) _chordPieces(pending.harmony),
+    final written = [
+      for (final pending in _pendingChords)
+        WrittenChordSymbol.of(pending.harmony, style: style, metrics: metrics),
     ];
 
     var baseline = _geometry.lineY(lineCount) - style.lyricGap;
@@ -1552,7 +2069,7 @@ class StaffContentBuilder {
       final left = _pendingChords[i].x;
       final reach = _drawnReach(
         left - 0.2,
-        left + pieces[i].width + 0.2,
+        left + written[i].width + 0.2,
         above: true,
         ignoreTuplets: false,
       );
@@ -1562,9 +2079,9 @@ class StaffContentBuilder {
     for (var i = 0; i < _pendingChords.length; i++) {
       var x = _pendingChords[i].x;
       final harmony = _pendingChords[i].harmony;
-      for (final piece in pieces[i].parts) {
+      for (final piece in written[i].pieces) {
         switch (piece) {
-          case final _ChordText text:
+          case final ChordSymbolText text:
             _elements.add(
               TextElement(
                 text: text.text,
@@ -1576,7 +2093,7 @@ class StaffContentBuilder {
                 owner: harmony,
               ),
             );
-          case final _ChordGlyph glyph:
+          case final ChordSymbolGlyph glyph:
             _elements.add(
               GlyphElement(
                 glyph: glyph.glyph,
@@ -1596,58 +2113,6 @@ class StaffContentBuilder {
         x += piece.width;
       }
     }
-  }
-
-  /// The pieces a chord symbol is written with, left to right.
-  ///
-  /// A sharp or a flat comes from the music font: the text faces a reader has
-  /// installed mostly do not carry one, and the ones that do draw it at the
-  /// size of a letter rather than of an accidental.
-  ({List<_ChordPiece> parts, double width}) _chordPieces(Harmony harmony) {
-    final fontSize = style.chordFontSize;
-    final parts = <_ChordPiece>[];
-
-    void addText(String text) {
-      if (text.isEmpty) return;
-      parts.add(
-        _ChordText(
-          text,
-          metrics
-              .measureText(
-                text,
-                fontSize: fontSize,
-                role: ElementRole.chordSymbol,
-              )
-              .width,
-        ),
-      );
-    }
-
-    void addAlteration(double alter) {
-      final type = AccidentalType.forAlteration(alter);
-      if (type == null || alter == 0) return;
-      final glyph = NotationGlyphs.accidental(type);
-      const scale = 0.62;
-      parts.add(
-        _ChordGlyph(glyph, scale, metrics.advanceWidth(glyph) * scale + 0.1),
-      );
-    }
-
-    addText(harmony.root.step.name.toUpperCase());
-    addAlteration(harmony.root.alter);
-    addText(harmony.suffix);
-
-    final bass = harmony.bass;
-    if (bass != null) {
-      addText('/${bass.step.name.toUpperCase()}');
-      addAlteration(bass.alter);
-    }
-
-    var width = 0.0;
-    for (final piece in parts) {
-      width += piece.width;
-    }
-    return (parts: parts, width: width);
   }
 
   /// Lays the directions on one side of the staff out in rows.
@@ -1679,6 +2144,19 @@ class StaffContentBuilder {
     for (var i = 0; i < mine.length; i++) {
       final extent = extents[i];
       var left = startX[i];
+      // Words written at the end of the last measure of a system — a
+      // "D.S. al Coda" over the final barline — start where they are written
+      // and would run off the page, where they are cut short. They are moved
+      // back until they end at the margin instead. That is the end of the
+      // staff, except on a last system that stops short of it: words there
+      // have the rest of the line to run into and stay where they are. And a
+      // measure too long for the page takes its staff past the margin, where
+      // what is written still belongs to the notes out there: brought back
+      // inside, it is read against notes it has nothing to do with.
+      final limit = math.max(rightMargin, systemWidth);
+      if (left + extent.width > limit) {
+        left = math.max(0, limit - extent.width);
+      }
       var row = 0;
       while (row < rowRight.length &&
           left < rowRight[row] + style.articulationGap) {
@@ -1894,6 +2372,8 @@ class StaffContentBuilder {
         RehearsalDirection() => style.textFontSize * 1.2,
         SegnoDirection() => glyphHeight(NotationGlyphs.segno) * _markScale,
         CodaDirection() => glyphHeight(NotationGlyphs.coda) * _markScale,
+        OctaveShiftDirection(:final size) =>
+          glyphHeight(NotationGlyphs.octaveFigure(size)) * _markScale,
         _ => style.textFontSize,
       });
     }
@@ -1999,12 +2479,18 @@ class StaffContentBuilder {
           cursorX += metrics.advanceWidth(beat) * _markScale;
           used = math.max(used, glyphHeight(beat) * _markScale + 0.4);
 
+          // A dot belongs to the notehead: beside it and at its height, as
+          // on a note in the staff. The note of a tempo mark is drawn with
+          // its head on the glyph's own origin, so that is the dot's height
+          // too. Lifted from there it ends up beside the stem, where it reads
+          // as a speck of dirt rather than as half as long again.
+          if (metronome.beatUnitDots > 0) cursorX += style.dotGap * _markScale;
           for (var i = 0; i < metronome.beatUnitDots; i++) {
-            const dot = NotationGlyphs.augmentationDot;
+            const dot = NotationGlyphs.metronomeDot;
             _elements.add(
               GlyphElement(
                 glyph: dot,
-                origin: Offset(cursorX, beatY - 0.75),
+                origin: Offset(cursorX, beatY),
                 role: ElementRole.text,
                 scale: _markScale,
                 size: metrics.glyphSize(dot) * _markScale,
@@ -2014,7 +2500,8 @@ class StaffContentBuilder {
               ),
             );
             cursorX +=
-                metrics.advanceWidth(dot) * _markScale + style.dotSpacing;
+                metrics.advanceWidth(dot) * _markScale +
+                style.dotSpacing * _markScale;
           }
 
           final text = metronome.perMinute == null
@@ -2087,6 +2574,33 @@ class StaffContentBuilder {
           used = math.max(used, glyphHeight(glyph) * _markScale + 0.4);
           cursorX +=
               metrics.advanceWidth(glyph) * _markScale + style.articulationGap;
+        case final OctaveShiftDirection shift:
+          // The stop of a line has nothing of its own to print: the line was
+          // drawn to it from where it began.
+          final span = directionSpans.openedBy(direction, shift);
+          if (span == null) break;
+          cursorX = _drawOctaveLine(
+            span,
+            cursorX,
+            rowBottom,
+            above: above,
+            continued: false,
+          );
+          used = math.max(
+            used,
+            glyphHeight(NotationGlyphs.octaveFigure(shift.size)) * _markScale +
+                0.4,
+          );
+        case final BracketDirection bracket:
+          final span = directionSpans.openedBy(direction, bracket);
+          if (span == null) break;
+          cursorX = _drawBracketLine(
+            span,
+            cursorX,
+            rowBottom,
+            continued: false,
+          );
+          used = math.max(used, style.textFontSize * 1.3);
         default:
           break;
       }
@@ -2096,6 +2610,260 @@ class StaffContentBuilder {
       _pendingWedges.removeRange(wedgeMark, _pendingWedges.length);
     }
     return (width: cursorX - x, height: used);
+  }
+
+  // ------------------------------------------------------- lines along staff
+
+  /// Where the line of [span] stops on this system: at its own end, or at the
+  /// edge of the page when it carries on onto the next system.
+  ({double x, bool isItsEnd}) _lineEndOf(DirectionSpan span) {
+    final last = span.endMeasure;
+    StaffMeasure? ending;
+    for (final entry in _entries) {
+      if (entry.slot.index == last) ending = entry;
+    }
+    if (ending == null) return (x: systemWidth, isItsEnd: false);
+
+    final slot = ending.slot;
+    final before = span.endPosition;
+    if (before == null) return (x: slot.musicRight, isItsEnd: true);
+
+    // Stopped in the middle of a measure, it ends just past the last note
+    // under it — and short of the first note that is not, which would
+    // otherwise look as though it were under it too.
+    double? lastUnder;
+    double? firstPast;
+    for (final column in slot.columnPositions.entries) {
+      if (column.key < before) {
+        lastUnder = math.max(lastUnder ?? column.value, column.value);
+      } else {
+        firstPast = math.min(firstPast ?? column.value, column.value);
+      }
+    }
+    if (firstPast == null) return (x: slot.musicRight, isItsEnd: true);
+    if (lastUnder == null) return (x: slot.musicLeft, isItsEnd: true);
+    final pastNote =
+        lastUnder +
+        metrics.advanceWidth(NotationGlyphs.notehead(NoteType.quarter)) +
+        style.articulationGap;
+    return (
+      x: math.min(pastNote, firstPast - style.articulationGap),
+      isItsEnd: true,
+    );
+  }
+
+  /// How long the dashes of a line along the staff are, and the white between
+  /// them, in staff spaces.
+  static const double _lineDash = 0.6;
+  static const double _lineDashGap = 0.45;
+
+  /// Draws the sign of an 8va line at [x] and the line from there to where it
+  /// stops, standing on [rowBottom], and returns the x it reaches.
+  ///
+  /// The line runs level with the top of the figure when it is over the
+  /// staff and with its foot when it is under it, and is hooked towards the
+  /// staff where it ends: that is the side the notes it applies to are on.
+  /// One arriving from the system before is [continued]: it is given the bare
+  /// figure in place of the whole sign, which was printed where it began.
+  double _drawOctaveLine(
+    DirectionSpan span,
+    double x,
+    double rowBottom, {
+    required bool above,
+    required bool continued,
+  }) {
+    final shift = span.opening;
+    if (shift is! OctaveShiftDirection) return x;
+    final sign = continued
+        ? NotationGlyphs.octaveFigure(shift.size)
+        : NotationGlyphs.octaveSign(
+            shift.size,
+            writtenLow: shift.type == OctaveShiftType.down,
+          );
+    _elements.add(
+      GlyphElement(
+        glyph: sign,
+        origin: Offset(x, rowBottom + metrics.glyphBottom(sign) * _markScale),
+        role: ElementRole.octaveLine,
+        scale: _markScale,
+        size: metrics.glyphSize(sign) * _markScale,
+        aboveOrigin: metrics.glyphTop(sign) * _markScale,
+        source: span.start,
+        owner: span.start,
+      ),
+    );
+    final signRight = x + metrics.advanceWidth(sign) * _markScale;
+
+    final thickness = style.lines.octaveLineThickness;
+    final height =
+        (metrics.glyphTop(sign) - metrics.glyphBottom(sign)) * _markScale;
+    final lineY = above
+        ? rowBottom - height + thickness / 2
+        : rowBottom - thickness / 2;
+    final from = signRight + style.articulationGap / 2;
+    final end = _lineEndOf(span);
+    if (end.x <= from) return signRight;
+
+    _elements.add(
+      LineElement(
+        from: Offset(from, lineY),
+        to: Offset(end.x, lineY),
+        thickness: thickness,
+        dashLength: _lineDash,
+        gapLength: _lineDashGap,
+        role: ElementRole.octaveLine,
+        source: span.start,
+        owner: span.start,
+      ),
+    );
+    if (end.isItsEnd) {
+      _elements.add(
+        LineElement(
+          from: Offset(end.x, lineY - thickness / 2),
+          to: Offset(end.x, above ? rowBottom : rowBottom - height),
+          thickness: thickness,
+          role: ElementRole.octaveLine,
+          source: span.start,
+          owner: span.start,
+        ),
+      );
+    }
+    return end.x;
+  }
+
+  /// Draws the line of a bracket from [x] to where it stops, and returns the
+  /// x it reaches.
+  ///
+  /// It runs half way up the words it follows, which stand on [rowBottom] —
+  /// `C III` and then the line that says how long the barré is held — and is
+  /// hooked at each end the way that end asked for. One arriving from the
+  /// system before is [continued], and has no beginning here to hook.
+  double _drawBracketLine(
+    DirectionSpan span,
+    double x,
+    double rowBottom, {
+    required bool continued,
+  }) {
+    final bracket = span.opening;
+    if (bracket is! BracketDirection) return x;
+    final end = _lineEndOf(span);
+    if (end.x <= x) return x;
+
+    final thickness = style.lines.tupletBracketThickness;
+    final hook = style.textFontSize / 2;
+    final lineY = rowBottom - hook;
+
+    void stroke(Offset from, Offset to, {double? dash, double? gap}) =>
+        _elements.add(
+          LineElement(
+            from: from,
+            to: to,
+            thickness: thickness,
+            dashLength: dash,
+            gapLength: gap,
+            role: ElementRole.directionLine,
+            source: span.start,
+            owner: span.start,
+          ),
+        );
+
+    // What the end of the line at [at] is finished with. [inwards] is the
+    // way back along the line, which is where an arrowhead's barbs trail.
+    void finish(LineEnd lineEnd, double at, {required double inwards}) {
+      switch (lineEnd) {
+        case LineEnd.none:
+          break;
+        case LineEnd.up:
+          stroke(Offset(at, lineY), Offset(at, lineY - hook));
+        case LineEnd.down:
+          stroke(Offset(at, lineY), Offset(at, lineY + hook));
+        case LineEnd.both:
+          stroke(Offset(at, lineY - hook), Offset(at, lineY + hook));
+        case LineEnd.arrow:
+          stroke(
+            Offset(at + inwards * hook, lineY - hook / 2),
+            Offset(at, lineY),
+          );
+          stroke(
+            Offset(at + inwards * hook, lineY + hook / 2),
+            Offset(at, lineY),
+          );
+      }
+    }
+
+    switch (bracket.lineStyle) {
+      case LineStyle.solid:
+        stroke(Offset(x, lineY), Offset(end.x, lineY));
+      case LineStyle.dashed:
+        stroke(
+          Offset(x, lineY),
+          Offset(end.x, lineY),
+          dash: _lineDash,
+          gap: _lineDashGap,
+        );
+      case LineStyle.dotted:
+        stroke(
+          Offset(x, lineY),
+          Offset(end.x, lineY),
+          dash: thickness,
+          gap: _lineDashGap,
+        );
+    }
+    if (!continued) finish(bracket.lineEnd, x, inwards: 1);
+    final closing = span.closing;
+    if (end.isItsEnd && closing is BracketDirection) {
+      finish(closing.lineEnd, end.x, inwards: -1);
+    }
+    return end.x;
+  }
+
+  /// Draws what reaches this system of the lines begun on an earlier one.
+  ///
+  /// Each is set clear of the music it passes over on this system, which need
+  /// not be the height it ran at on the one before.
+  void _drawSpansContinued() {
+    if (_entries.isEmpty) return;
+    final first = _entries.first.slot.index;
+    final staffCount = math.max(1, _entries.first.context.staffCount);
+    for (final span in directionSpans.all) {
+      if (span.startMeasure >= first) continue;
+      final last = span.endMeasure;
+      if (last != null && last < first) continue;
+      if (_staffPrinting(span.start, staffCount) != staffNumber) continue;
+
+      final above = span.start.placement == Placement.above;
+      final from = _continuedFromX;
+      final to = _lineEndOf(span).x;
+      if (to <= from) continue;
+      final reach = _drawnReach(from, to, above: above, ignoreTuplets: false);
+      final height = switch (span.opening) {
+        OctaveShiftDirection(:final size) =>
+          (metrics.glyphTop(NotationGlyphs.octaveFigure(size)) -
+                  metrics.glyphBottom(NotationGlyphs.octaveFigure(size))) *
+              _markScale,
+        _ => style.textFontSize,
+      };
+      // The near edge first, as a direction of this system is placed, and
+      // then the foot of the row the line stands on.
+      final edge = above
+          ? math.min(
+              reach - style.articulationGap,
+              _geometry.lineY(lineCount) - style.lyricGap,
+            )
+          : math.max(
+              reach + style.articulationGap,
+              _geometry.lineY(1) + style.lyricGap,
+            );
+      final rowBottom = above ? edge : edge + height;
+      switch (span.opening) {
+        case OctaveShiftDirection():
+          _drawOctaveLine(span, from, rowBottom, above: above, continued: true);
+        case BracketDirection():
+          _drawBracketLine(span, from, rowBottom, continued: true);
+        default:
+          break;
+      }
+    }
   }
 
   // ------------------------------------------------------------------ beams
@@ -2241,20 +3009,30 @@ class StaffContentBuilder {
                 .state;
             final stemX = placements[segmentStart].stemX;
             const hookWidth = 1.0;
-            final towards = state == BeamState.backwardHook
-                ? -hookWidth
-                : hookWidth;
+            // A hook reaches back when the file says so, and also when the
+            // note is the last of its run whatever the file says: there is
+            // nothing after it to reach towards, and a hook drawn forwards
+            // would hang off the end of the beam.
+            final backward =
+                state == BeamState.backwardHook ||
+                (state != BeamState.forwardHook &&
+                    segmentStart == run.length - 1);
+            // Each end takes the height of the beam at its own x. Given the
+            // other end's, a hook reaching back slopes against the beam it
+            // hangs from.
+            final hookLeft = backward ? stemX - hookWidth : stemX;
+            final hookRight = backward ? stemX : stemX + hookWidth;
             _elements.add(
               BeamElement(
                 left: Offset(
-                  math.min(stemX, stemX + towards),
-                  beamYAt(stemX) +
+                  hookLeft,
+                  beamYAt(hookLeft) +
                       levelY +
                       (stemUp ? thickness / 2 : -thickness / 2),
                 ),
                 right: Offset(
-                  math.max(stemX, stemX + towards),
-                  beamYAt(stemX + towards) +
+                  hookRight,
+                  beamYAt(hookRight) +
                       levelY +
                       (stemUp ? thickness / 2 : -thickness / 2),
                 ),
@@ -2453,6 +3231,7 @@ class StaffContentBuilder {
       role: ElementRole.tie,
       source: tie,
       height: 0.8,
+      lineStyle: tie.lineStyle,
     );
   }
 
@@ -2665,6 +3444,7 @@ class StaffContentBuilder {
       // spaces wide, and asked to clear the music beneath the whole of it, it
       // came out as a loop hanging off its own note.
       minimum: math.min(clearance, math.max(style.slurHeight, span / 2)),
+      lineStyle: slur.lineStyle,
     );
   }
 
@@ -2732,12 +3512,14 @@ class StaffContentBuilder {
   static bool _slurClears(ElementRole role) => switch (role) {
     ElementRole.notehead ||
     ElementRole.accidental ||
+    ElementRole.parenthesis ||
     ElementRole.augmentationDot ||
     ElementRole.flag ||
     ElementRole.stem ||
     ElementRole.beam ||
     ElementRole.rest ||
     ElementRole.articulation ||
+    ElementRole.technique ||
     ElementRole.ornament => true,
     _ => false,
   };
@@ -2798,6 +3580,7 @@ class StaffContentBuilder {
     required ElementRole role,
     required Object source,
     required double height,
+    required LineStyle lineStyle,
     double minimum = 0,
   }) {
     // Measured along the line between the ends rather than across the page: a
@@ -2823,6 +3606,7 @@ class StaffContentBuilder {
         control2: Offset(threeQuarters.dx, threeQuarters.dy + bulge),
         thickness: style.lines.slurMidpointThickness,
         endThickness: style.lines.slurEndpointThickness,
+        lineStyle: lineStyle,
         role: role,
         source: source,
       ),
@@ -3076,35 +3860,6 @@ class _PendingDirection {
 
   final Direction direction;
   final double x;
-}
-
-/// One part of a written chord symbol.
-sealed class _ChordPiece {
-  const _ChordPiece(
-    this.width,
-  );
-
-  final double width;
-}
-
-class _ChordText extends _ChordPiece {
-  const _ChordText(
-    this.text,
-    super.width,
-  );
-
-  final String text;
-}
-
-class _ChordGlyph extends _ChordPiece {
-  const _ChordGlyph(
-    this.glyph,
-    this.scale,
-    super.width,
-  );
-
-  final SmuflGlyph glyph;
-  final double scale;
 }
 
 class _PendingChord {

@@ -38,10 +38,14 @@ class Slur extends Spanner {
     super.number,
     this.orientation = LineOrientation.auto,
     this.placement,
+    this.lineStyle = LineStyle.solid,
   });
 
   LineOrientation orientation;
   Placement? placement;
+
+  /// Whether the curve is drawn whole or broken.
+  LineStyle lineStyle;
 }
 
 /// A tie between two noteheads of the same pitch.
@@ -56,6 +60,7 @@ class Tie extends Spanner {
     required this.endNoteIndex,
     this.orientation = LineOrientation.auto,
     this.placement,
+    this.lineStyle = LineStyle.solid,
   });
 
   /// Index into the starting chord's `notes`.
@@ -68,6 +73,9 @@ class Tie extends Spanner {
 
   /// Which side of the notes the file asked for, if it asked.
   Placement? placement;
+
+  /// Whether the curve is drawn whole or broken.
+  LineStyle lineStyle;
 }
 
 /// A bracketed tuplet group.

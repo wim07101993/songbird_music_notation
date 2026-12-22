@@ -1,3 +1,4 @@
+import 'package:songbird_score/src/analysis/direction_spans.dart';
 import 'package:songbird_score/src/model/event.dart';
 import 'package:songbird_score/src/model/measure.dart';
 import 'package:songbird_score/src/model/notations.dart';
@@ -126,10 +127,16 @@ class Beaming {
   /// a beamed group takes a single direction decided by the note furthest from
   /// the centre. With more than one voice, the upper voice stems up and the
   /// lower stems down, which is what keeps two lines readable.
+  ///
+  /// It is where a note is written that turns its stem, and under an 8va
+  /// that is an octave below where it sounds. [spans] are the lines of the
+  /// measure's part; without them every note is taken to be written where it
+  /// sounds.
   static void applyStemDirections(
     Measure measure, {
     required Clef clef,
     int? staff,
+    DirectionSpans? spans,
   }) {
     final staffEvents = measure.eventsInOrder.where(
       (event) => staff == null || event.staff == staff,
@@ -157,10 +164,15 @@ class Beaming {
         var extreme = 0;
         var extremeDistance = -1;
         for (final chord in group) {
+          final written = clef.copyWith(
+            octaveChange:
+                clef.octaveChange +
+                (spans?.octavesWrittenBelowSounding(chord) ?? 0),
+          );
           for (final note in chord.notes) {
             final pitch = note.displayPitch;
             if (pitch == null) continue;
-            final position = clef.staffPositionOf(pitch);
+            final position = written.staffPositionOf(pitch);
             final distance = (position - Clef.middleLinePosition).abs();
             if (distance > extremeDistance) {
               extremeDistance = distance;

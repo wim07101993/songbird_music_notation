@@ -10,6 +10,7 @@ library;
 
 export 'src/analysis/accidentals.dart';
 export 'src/analysis/beaming.dart';
+export 'src/analysis/direction_spans.dart';
 export 'src/edit/command.dart';
 export 'src/edit/commands/harmony_commands.dart';
 export 'src/edit/commands/lyric_commands.dart';

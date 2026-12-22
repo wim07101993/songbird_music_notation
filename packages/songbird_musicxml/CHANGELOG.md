@@ -1,3 +1,16 @@
+## Unreleased
+
+- Read and written: the `size` of a note's `<type>`, `parentheses` on a
+  `<notehead>`, the `line-type` of a `<slur>` and a `<tied>`, `<bracket>`
+  directions, and the `<fingering>`, `<pluck>` and `<harmonic>` of a note,
+  for each note of a chord.
+- A `<multiple-rest>` measure style is written back out.
+- The `line-type` of a tie is read from, and written on, the `<tied>` that
+  starts it, so a note that ends one tie and begins another keeps the two
+  apart.
+- A note under an `<octave-shift>` that has no `<stem>` gets the stem of
+  where it is written, not of where it sounds.
+
 ## 0.1.2
 
 - A `<direction>` without a `placement` attribute is placed by its kind:

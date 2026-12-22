@@ -12,33 +12,76 @@ import 'package:songbird_score/songbird_score.dart';
 /// It is generated rather than kept as a file so that it can say plainly what
 /// it is testing, and so that adding a case is a line of Dart rather than
 /// thirty lines of XML.
+///
+/// It is in two sections. The first four measures are the marks every score
+/// has. The five after them — a silence, a change of key and metre, and three
+/// measures in six-eight — are the ones a guitar part is full of and a
+/// renderer meets last: the bar that stands for several of rest, the line of
+/// an 8va, the dashed bracket of a barré, the figures for fingers and
+/// strings, two voices on one notehead, notes in parentheses and at cue size.
 Score buildShowcaseScore() {
   final voice = Part(id: 'P1', name: 'Voice', abbreviation: 'V.');
   final viola = Part(id: 'P2', name: 'Viola', abbreviation: 'Vla.');
   final piano = Part(id: 'P3', name: 'Piano', abbreviation: 'Pno.');
+  final guitar = Part(id: 'P4', name: 'Guitar', abbreviation: 'Gtr.');
 
   _buildVoice(voice);
   _buildViola(viola);
   _buildPiano(piano);
+  _buildGuitar(guitar);
+
+  _addSilence(voice);
+  _addSilence(viola);
+  _addSilence(piano, staves: 2);
+  _addSilence(guitar);
+  // One tempo for everybody, so it is written once, over the top staff — and
+  // counted in dotted quarters, since that is the beat of the new metre.
+  voice.measures[4].add(
+    Direction(
+      position: Fraction.zero,
+      placement: Placement.above,
+      types: const [
+        MetronomeDirection(beatUnit: 'quarter', beatUnitDots: 1, perMinute: 58),
+      ],
+    ),
+  );
+
+  _addVoiceCases(voice);
+  _addViolaCases(viola);
+  _addPianoCases(piano);
+  _addGuitarCases(guitar);
 
   final score = Score(
-    parts: [voice, viola, piano],
+    parts: [voice, viola, piano, guitar],
     // The piano's two staves are braced together; the whole score is
     // bracketed, which is a different mark and a different rule.
-    partGroups: [PartGroup(number: '1', startPartIndex: 0, endPartIndex: 2)],
+    partGroups: [PartGroup(number: '1', startPartIndex: 0, endPartIndex: 3)],
   );
   score.metadata
     ..movementTitle = 'A Page of Awkward Marks'
     ..creators.add(const Creator(type: 'composer', name: 'Songbird'));
 
   for (final part in score.parts) {
+    final spans = DirectionSpans(part);
     for (var i = 0; i < part.measures.length; i++) {
       final context = part.contextAtMeasure(i);
-      Beaming.applyTo(part.measures[i], time: context.time);
       for (var staff = 1; staff <= context.staffCount; staff++) {
+        // A voice and a staff at a time: beamed all at once, the long note
+        // in a pianist's left hand stands between two eighths of the right
+        // and breaks their beam.
+        for (final voice in part.measures[i].voices) {
+          Beaming.applyTo(
+            part.measures[i],
+            time: context.time,
+            voice: voice,
+            staff: staff,
+          );
+        }
         Beaming.applyStemDirections(
           part.measures[i],
           clef: context.clefFor(staff),
+          staff: staff,
+          spans: spans,
         );
       }
       AccidentalResolver.applyTo(part.measures[i], context: context);
@@ -377,4 +420,282 @@ void _buildPiano(Part part) {
     }
     part.measures.add(measure);
   }
+}
+
+/// A guitar that waits out the first section, in the clef guitar music is
+/// written in: a treble clef with an 8 under it.
+void _buildGuitar(Part part) {
+  for (var m = 0; m < 4; m++) {
+    final measure = _measure(m + 1);
+    if (m == 0) {
+      measure.attributes
+        ..divisions = 4
+        ..time = TimeSignature.simple(4, 4)
+        ..clefs[1] = Clef.trebleOctaveDown
+        ..keys[allStaves] = const KeySignature(fifths: -1);
+    }
+    if (m == 2) {
+      measure.leftBarline = Barline(
+        style: BarStyle.heavyLight,
+        repeat: const Repeat(direction: RepeatDirection.forward),
+      );
+      measure.rightBarline = Barline(
+        style: BarStyle.lightHeavy,
+        repeat: const Repeat(direction: RepeatDirection.backward, times: 2),
+      );
+    }
+    if (m == 3) measure.rightBarline = Barline(style: BarStyle.lightHeavy);
+    measure.add(Rest.wholeMeasure(measureDuration: Fraction.one));
+    part.measures.add(measure);
+  }
+}
+
+// ------------------------------------------------------------ section two
+
+/// How long a measure of the second section is: six eighths.
+final Fraction _sixEight = Fraction(3, 4);
+
+/// The moment [count] eighths into a measure.
+Fraction _eighth(int count) => Fraction(count, 8);
+
+/// Measures five and six: two measures in which nobody plays.
+///
+/// A part writes those as one bar with a `2` over it, and says so at the
+/// first of them. The key and the metre change here as well, so the bar has
+/// a signature to stand behind — three sharps, the third of which is the one
+/// whose place on the staff depends on the clef.
+void _addSilence(Part part, {int staves = 1}) {
+  final fifth = _measure(5);
+  fifth.attributes
+    ..time = TimeSignature.simple(6, 8)
+    ..keys[allStaves] = const KeySignature(fifths: 3)
+    ..measureStyles.add(const MeasureStyle(multipleRest: 2));
+  final sixth = _measure(6);
+  for (final measure in [fifth, sixth]) {
+    for (var staff = 1; staff <= staves; staff++) {
+      measure.add(Rest.wholeMeasure(measureDuration: _sixEight, staff: staff));
+    }
+  }
+  part.measures.addAll([fifth, sixth]);
+}
+
+/// The singer's last three measures: an accidental and a notehead in
+/// parentheses, notes at cue size, a dashed slur and a dotted tie, and words
+/// at the very end of the piece.
+void _addVoiceCases(Part part) {
+  // The B was flat until two measures ago, so it is given a natural it does
+  // not strictly need, in parentheses.
+  final reminded = _note('B4', Fraction.zero, NoteType.quarter, dots: 1)
+    ..notes.single.accidental = const Accidental(
+      AccidentalType.natural,
+      cautionary: true,
+      parentheses: true,
+    );
+  // What the guitar plays next, written small for the singer to find the
+  // entry by.
+  final seventh = _measure(7)..add(reminded);
+  for (final (index, pitch) in const ['C#5', 'D5', 'E5'].indexed) {
+    seventh.add(
+      _note(pitch, _eighth(3 + index), NoteType.eighth)..size = NoteSize.cue,
+    );
+  }
+
+  final phraseStart = _note('E5', Fraction.zero, NoteType.quarter);
+  final held = _note('C#5', _eighth(3), NoteType.quarter, dots: 1);
+  held.notes.single
+    ..tie = TieState.start
+    ..tied = true;
+  final eighth = _measure(8)
+    ..add(phraseStart)
+    ..add(_note('D5', _eighth(2), NoteType.eighth))
+    ..add(held);
+
+  final arrival = _note('C#5', Fraction.zero, NoteType.quarter, dots: 1);
+  arrival.notes.single
+    ..tie = TieState.stop
+    ..tied = true;
+  final ninth = _measure(9)
+    ..rightBarline = Barline(style: BarStyle.lightHeavy)
+    ..add(arrival)
+    // An optional last note: sung if the singer has the breath for it.
+    ..add(
+      _note('A4', _eighth(3), NoteType.quarter, dots: 1)
+        ..notes.single.parentheses = true,
+    )
+    // Written where the music stops, which is the right-hand edge of the
+    // page: the words have to end there, not begin there.
+    ..add(
+      Direction(
+        position: _sixEight,
+        placement: Placement.above,
+        types: const [WordsDirection('D.S. al Coda', fontStyle: 'italic')],
+      ),
+    );
+
+  part.measures.addAll([seventh, eighth, ninth]);
+  part.spanners
+    // An editor's slur, and a tie the source left to the player.
+    ..add(Slur(start: phraseStart, end: held, lineStyle: LineStyle.dashed))
+    ..add(
+      Tie(
+        start: held,
+        end: arrival,
+        startNoteIndex: 0,
+        endNoteIndex: 0,
+        lineStyle: LineStyle.dotted,
+      ),
+    );
+}
+
+/// The viola holds a note a measure, which leaves its staff to show where
+/// the three sharps go in an alto clef.
+void _addViolaCases(Part part) {
+  for (final (index, pitch) in const ['E4', 'C#4', 'A3'].indexed) {
+    final measure = _measure(7 + index)
+      ..add(_note(pitch, Fraction.zero, NoteType.half, dots: 1));
+    if (index == 2) measure.rightBarline = Barline(style: BarStyle.lightHeavy);
+    part.measures.add(measure);
+  }
+}
+
+/// The right hand goes up out of the staff, and is written an octave lower
+/// under an 8va that stops half way through a measure.
+void _addPianoCases(Part part) {
+  final seventh = _measure(7)
+    ..add(
+      Direction(
+        position: Fraction.zero,
+        types: const [OctaveShiftDirection(OctaveShiftType.down)],
+      ),
+    )
+    ..add(_note('A2', Fraction.zero, NoteType.half, dots: 1, staff: 2));
+  for (final (index, pitch) in const [
+    'A5',
+    'C#6',
+    'E6',
+    'A6',
+    'E6',
+    'C#6',
+  ].indexed) {
+    seventh.add(_note(pitch, _eighth(index), NoteType.eighth));
+  }
+
+  final eighth = _measure(8)
+    ..add(
+      Direction(
+        position: _eighth(3),
+        types: const [OctaveShiftDirection(OctaveShiftType.stop)],
+      ),
+    )
+    ..add(_note('E2', Fraction.zero, NoteType.half, dots: 1, staff: 2));
+  // The first three are still under the line; the last three are written
+  // where they sound.
+  for (final (index, pitch) in const [
+    'A6',
+    'E6',
+    'C#6',
+    'E5',
+    'C#5',
+    'A4',
+  ].indexed) {
+    eighth.add(_note(pitch, _eighth(index), NoteType.eighth));
+  }
+
+  final ninth = _measure(9)
+    ..rightBarline = Barline(style: BarStyle.lightHeavy)
+    ..add(
+      Chord(
+        position: Fraction.zero,
+        notes: [
+          for (final pitch in const ['A4', 'C#5', 'E5'])
+            Note(pitch: Pitch.parse(pitch)),
+        ],
+        rhythm: const RhythmicDuration(NoteType.half, dots: 1),
+      ),
+    )
+    ..add(_note('A2', Fraction.zero, NoteType.half, dots: 1, staff: 2));
+
+  part.measures.addAll([seventh, eighth, ninth]);
+}
+
+/// The guitar's three measures, which are where most of these marks come
+/// from.
+void _addGuitarCases(Part part) {
+  // A sixteenth after a dotted eighth is joined to it by a beam and has a
+  // stub of a second one to itself, which has to slope as the beam does.
+  final seventh = _measure(7)
+    ..add(_note('C#4', Fraction.zero, NoteType.eighth, dots: 1))
+    ..add(_note('D4', Fraction(3, 16), NoteType.sixteenth))
+    ..add(_note('E4', _eighth(2), NoteType.eighth))
+    ..add(_note('C#4', _eighth(3), NoteType.eighth, dots: 1))
+    ..add(_note('B3', Fraction(9, 16), NoteType.sixteenth))
+    ..add(_note('A3', _eighth(5), NoteType.eighth))
+    // A barré, held to the end of the measure: the words, and then a dashed
+    // line that says how long, hooked down towards the notes where it stops.
+    ..add(
+      Direction(
+        position: Fraction.zero,
+        placement: Placement.above,
+        types: const [
+          WordsDirection('C II'),
+          BracketDirection(BracketType.start, lineStyle: LineStyle.dashed),
+        ],
+      ),
+    )
+    ..add(
+      Direction(
+        position: _sixEight,
+        placement: Placement.above,
+        types: const [
+          BracketDirection(BracketType.stop, lineEnd: LineEnd.down),
+        ],
+      ),
+    );
+  // A chord to every beat and a half, over notes much narrower than the
+  // symbols are.
+  for (final (position, symbol) in [
+    (Fraction.zero, 'Amaj7'),
+    (_eighth(2), 'F#m7'),
+    (_eighth(3), 'Bm7'),
+    (_eighth(5), 'E7'),
+  ]) {
+    seventh.add(Harmony.parseSymbol(symbol, position: position)!);
+  }
+
+  // Two voices. The upper one is fingered: which finger stops each note,
+  // which plucks it, and which string it is on.
+  final open = _note('E4', Fraction.zero, NoteType.quarter);
+  open.notes.single
+    ..fingering = '0'
+    ..string = 1
+    ..pluck = 'a';
+  final stopped = _note('C#4', _eighth(2), NoteType.eighth);
+  stopped.notes.single
+    ..fingering = '2'
+    ..pluck = 'm';
+  final bass = _note('A2', Fraction.zero, NoteType.quarter, dots: 1, voice: 2);
+  bass.notes.single
+    ..string = 5
+    ..pluck = 'p';
+  final eighth = _measure(8)
+    ..add(Harmony.parseSymbol('N.C.', position: Fraction.zero)!)
+    ..add(open)
+    ..add(stopped)
+    ..add(bass)
+    // And then both voices on the same A, which is one notehead with a stem
+    // each way and not two side by side.
+    ..add(_note('A3', _eighth(3), NoteType.quarter, dots: 1))
+    ..add(_note('A3', _eighth(3), NoteType.quarter, dots: 1, voice: 2));
+
+  // The harmonic over the twelfth fret of the first string.
+  final harmonic = _note('E4', Fraction.zero, NoteType.half, dots: 1);
+  harmonic.notes.single
+    ..harmonic = Harmonic.natural
+    ..string = 1;
+  final ninth = _measure(9)
+    ..rightBarline = Barline(style: BarStyle.lightHeavy)
+    ..add(Harmony.parseSymbol('A', position: Fraction.zero)!)
+    ..add(harmonic);
+
+  part.measures.addAll([seventh, eighth, ninth]);
 }

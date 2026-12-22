@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:songbird_music_notation/src/layout/barline_metrics.dart';
 import 'package:songbird_music_notation/src/layout/chord_shape.dart';
+import 'package:songbird_music_notation/src/layout/chord_symbol.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';
@@ -25,6 +26,12 @@ class SpacingColumn {
   /// How far the widest thing here reaches left of the column's x, mostly
   /// accidentals.
   double leftExtent = 0;
+
+  /// How much of [leftExtent] is finger numbers, standing before everything
+  /// else here. A number is small enough to be written in the white that is
+  /// kept between two notes, so only what does not fit there moves the notes
+  /// apart.
+  double fingeringExtent = 0;
 
   /// How far the widest thing reaches right, mostly the notehead and its dots.
   double rightExtent = 0;
@@ -116,16 +123,27 @@ class SpacingEngine {
   final NotationMetrics metrics;
 
   /// Plans measure [index] across every part of [score].
+  ///
+  /// [directionSpans] holds the 8va lines of each part, in the order of the
+  /// parts. A note under one is written an octave from where its clef alone
+  /// would put it, which can turn its stem and its flag the other way; left
+  /// out, such notes are given the room they would need without the line.
   MeasureSpacing planMeasure(
     Score score,
     int index,
-    List<MusicalContext> contexts,
-  ) {
+    List<MusicalContext> contexts, {
+    List<DirectionSpans>? directionSpans,
+  }) {
     final columns = <Fraction, SpacingColumn>{};
     // Grace notes are laid backwards from the beat one after another, so the
     // room a moment needs for them is what they add up to and not the widest
     // of them. Kept per staff of a part, since that is how they are laid out.
     final graceWidth = <(int, int, Fraction), double>{};
+    // How far the notes at a moment are drawn to the left of it, per staff of
+    // a part as well: it is where a run of grace notes before them ends.
+    final inkLeft = <(int, int, Fraction), double>{};
+    // How far each column reaches left before its finger numbers are counted.
+    final withoutFingering = <SpacingColumn, double>{};
     var hasClefChange = false;
     var hasKeyChange = false;
     var hasTimeChange = false;
@@ -189,12 +207,25 @@ class SpacingEngine {
           event.position,
           () => SpacingColumn(event.position),
         );
-        final extents = _extentsOf(event, context, measure);
+        final extents = _extentsOf(
+          event,
+          context,
+          measure,
+          directionSpans?[partIndex],
+        );
         if (event is Chord && event.isGrace) {
           final key = (partIndex, event.staff, event.position);
           graceWidth[key] = (graceWidth[key] ?? 0) + extents.left;
         } else {
           column.leftExtent = math.max(column.leftExtent, extents.left);
+          withoutFingering[column] = math.max(
+            withoutFingering[column] ?? 0,
+            extents.left - extents.fingering,
+          );
+          if (event is Chord) {
+            final key = (partIndex, event.staff, event.position);
+            inkLeft[key] = math.max(inkLeft[key] ?? 0, extents.ink);
+          }
         }
         column.rightExtent = math.max(column.rightExtent, extents.right);
         if (column.shortestDuration.isZero ||
@@ -208,7 +239,18 @@ class SpacingEngine {
     for (final entry in graceWidth.entries) {
       final column = columns[entry.key.$3];
       if (column == null) continue;
-      column.leftExtent = math.max(column.leftExtent, entry.value);
+      // The run ends where the note it leads into begins, which is before
+      // that note's accidental and its finger number and not across them.
+      final reach = entry.value + (inkLeft[entry.key] ?? 0);
+      column.leftExtent = math.max(column.leftExtent, reach);
+      withoutFingering[column] = math.max(
+        withoutFingering[column] ?? 0,
+        reach,
+      );
+    }
+    for (final column in columns.values) {
+      column.fingeringExtent =
+          column.leftExtent - (withoutFingering[column] ?? 0);
     }
 
     // A measure that prints a clef or a key at its head gives that the closer
@@ -253,10 +295,74 @@ class SpacingEngine {
       final next = ordered[i + 1];
       final duration = next.position - column.position;
       final ideal = durationSpace(duration);
-      final minimum =
-          column.rightExtent + next.leftExtent + style.minimumNoteSpacing * 0.4;
+      // The white kept between two notes is where a finger number is
+      // written, when it fits there with a little white of its own before it.
+      final white = math.max(
+        style.minimumNoteSpacing * 0.4 - next.fingeringExtent,
+        _whiteBeforeFingering,
+      );
+      final minimum = column.rightExtent + next.leftExtent + white;
       column.advance = math.max(ideal, minimum);
       x += column.advance;
+    }
+
+    // A chord symbol is written from the note it stands over, and takes the
+    // room its letters take whatever the note is worth: `Cmaj9` over a
+    // quarter is wider than the quarter. Spaced for the notes alone, a
+    // measure that changes chord on every beat prints its symbols one across
+    // the other. So the notes between two symbols are moved apart until the
+    // first symbol ends before the second begins.
+    for (final part in score.parts) {
+      if (index >= part.measures.length) continue;
+      final harmonies =
+          part.measures[index].events.whereType<Harmony>().toList()
+            ..sort((a, b) => a.position.compareTo(b.position));
+      if (harmonies.isEmpty) continue;
+
+      // The column each symbol is drawn from: the one at its own moment, or
+      // failing that the last one before it, which is where a slot puts a
+      // moment nothing was written at.
+      final columnOf = [
+        for (final harmony in harmonies)
+          math.max(
+            0,
+            ordered.lastIndexWhere(
+              (column) => column.position <= harmony.position,
+            ),
+          ),
+      ];
+      final needed = [
+        for (final harmony in harmonies)
+          WrittenChordSymbol.of(harmony, style: style, metrics: metrics).width +
+              _chordSymbolGap,
+      ];
+
+      for (var i = 0; i + 1 < harmonies.length; i++) {
+        final from = columnOf[i];
+        final to = columnOf[i + 1];
+        // Two symbols over one note have no notes between them to move.
+        if (to <= from) continue;
+        final room = ordered[to].x - ordered[from].x;
+        if (room >= needed[i] || room <= 0) continue;
+        final widen = needed[i] / room;
+        for (var c = from; c < to; c++) {
+          ordered[c].advance *= widen;
+        }
+        for (var c = 1; c < ordered.length; c++) {
+          ordered[c].x = ordered[c - 1].x + ordered[c - 1].advance;
+        }
+      }
+
+      // The last symbol of the measure has nothing after it to move, so the
+      // measure itself is made long enough to hold it: the next measure opens
+      // with a symbol of its own more often than not, and at the end of a
+      // system there is only the edge of the page.
+      final lastColumn = ordered[columnOf.last];
+      final room =
+          ordered.last.x - lastColumn.x + ordered.last.rightExtent + trailing;
+      if (room < needed.last) {
+        ordered.last.rightExtent += needed.last - room;
+      }
     }
 
     // The first thing in the measure may reach left of the note it belongs to
@@ -280,6 +386,13 @@ class SpacingEngine {
       hasTimeChange: hasTimeChange,
     );
   }
+
+  /// The white kept between one chord symbol and the next, so that two of
+  /// them read as two.
+  static const double _chordSymbolGap = 0.8;
+
+  /// The white left before a finger number, between it and the note before.
+  static const double _whiteBeforeFingering = 0.25;
 
   /// The ideal space for a note lasting [duration], in staff spaces.
   double durationSpace(Fraction duration) {
@@ -311,9 +424,9 @@ class SpacingEngine {
 
   /// How far to the right of a chord's origin its flag reaches, or zero for a
   /// chord that carries no flag.
-  double _flagExtent(Chord chord, MusicalContext context) {
+  double _flagExtent(Chord chord, Clef clef) {
     if (chord.isBeamed || chord.rhythm.type.flagCount == 0) return 0;
-    final stemUp = _stemsUp(chord, context.clefFor(chord.staff));
+    final stemUp = _stemsUp(chord, clef);
     final flag = NotationGlyphs.flag(chord.rhythm.type, stemUp: stemUp);
     if (flag == null) return 0;
     final notehead = NotationGlyphs.notehead(chord.rhythm.type);
@@ -345,8 +458,12 @@ class SpacingEngine {
 
   /// How far an event reaches to either side of its column.
   /// Whether [chord] moves aside for another voice sounding with it.
-  bool _stepsAside(Chord chord, Measure measure, MusicalContext context) {
-    final clef = context.clefFor(chord.staff);
+  bool _stepsAside(
+    Chord chord,
+    Measure measure,
+    MusicalContext context,
+    Clef clef,
+  ) {
     final lines = context.detailsFor(chord.staff).staffLines;
     for (final event in measure.eventsOnStaff(chord.staff)) {
       if (event is! Chord || identical(event, chord)) continue;
@@ -361,6 +478,19 @@ class SpacingEngine {
     return false;
   }
 
+  /// How far [chord] is drawn to the left of the place it stands at: a
+  /// notehead across the stem, a parenthesis, its accidentals and finger
+  /// numbers, the wavy line of a spread chord. A run of grace notes before
+  /// the chord ends there.
+  ///
+  /// [spans] are the lines of the chord's part, as for [planMeasure].
+  double inkLeftOf(
+    Chord chord,
+    MusicalContext context,
+    Measure measure,
+    DirectionSpans? spans,
+  ) => _extentsOf(chord, context, measure, spans).ink;
+
   /// Whether [event] asks for room on the page.
   static bool _takesSpace(MusicalEvent event) => switch (event) {
     final Chord chord => chord.takesSpace,
@@ -372,9 +502,19 @@ class SpacingEngine {
     MusicalEvent event,
     MusicalContext context,
     Measure measure,
+    DirectionSpans? spans,
   ) {
     switch (event) {
       case final Chord chord:
+        // Under an 8va the notes are written an octave lower than the clef
+        // at the head of the staff would put them, and it is where they are
+        // written that turns a stem up or down.
+        final staffClef = context.clefFor(chord.staff);
+        final clef = staffClef.copyWith(
+          octaveChange:
+              staffClef.octaveChange +
+              (spans?.octavesWrittenBelowSounding(chord) ?? 0),
+        );
         final glyph = NotationGlyphs.notehead(
           chord.rhythm.type,
           shape: chord.notes.first.notehead,
@@ -382,7 +522,7 @@ class SpacingEngine {
         );
         final scale = chord.isGrace
             ? style.graceNoteScale
-            : chord.cue
+            : chord.isCueSized
             ? style.cueNoteScale
             : 1.0;
         // A grace note is drawn before the beat rather than on it, so the
@@ -409,7 +549,7 @@ class SpacingEngine {
         // A flag hangs off the side of the stem and reaches further than the
         // notehead does. Leaving it out is what lets an eighth note's flag
         // fall across the barline after it.
-        right = math.max(right, _flagExtent(chord, context) * scale);
+        right = math.max(right, _flagExtent(chord, clef) * scale);
 
         var left = 0.0;
 
@@ -439,48 +579,138 @@ class SpacingEngine {
         // head of a system that is the clef.
         final shape = ChordShape.of(
           chord,
-          context.clefFor(chord.staff),
+          clef,
           lineCount: context.detailsFor(chord.staff).staffLines,
         );
         final headWidth = metrics.advanceWidth(glyph) * scale;
         // A second drawn across the stem puts a notehead a whole head left of
         // where the chord stands, and the accidentals go left of that again.
-        final reach = shape.reachesLeft ? headWidth : 0.0;
-        left = math.max(left, reach);
+        var reach = shape.reachesLeft ? headWidth : 0.0;
         if (shape.reachesRight) right = math.max(right, headWidth * 2);
+
+        // A notehead in parentheses is wider by one on each side, and the
+        // accidentals and the dots stand outside them.
+        if (chord.notes.any((note) => note.parentheses && note.printObject)) {
+          reach +=
+              ChordShape.parenthesisGap * scale +
+              metrics.glyphSize(NotationGlyphs.noteheadParenthesisLeft).width *
+                  scale;
+          right +=
+              ChordShape.parenthesisGap * scale +
+              metrics.glyphSize(NotationGlyphs.noteheadParenthesisRight).width *
+                  scale;
+        }
+        left = math.max(left, reach);
 
         // And a voice that steps out of another's way needs the room it steps
         // into, or it is drawn back over the note before it.
-        if (_stepsAside(chord, measure, context)) left += headWidth;
+        final aside = _stepsAside(chord, measure, context, clef);
+        if (aside) left += headWidth;
 
         // A chord to be spread carries a wavy line down its left side.
-        if (chord.arpeggiate || chord.nonArpeggiate) {
-          left +=
-              style.arpeggioGap +
-              (chord.nonArpeggiate
-                  ? style.arpeggioHook
-                  : metrics.glyphSize(NotationGlyphs.arpeggiate).width);
-        }
+        final spread = chord.arpeggiate || chord.nonArpeggiate
+            ? style.arpeggioGap +
+                  (chord.nonArpeggiate
+                      ? style.arpeggioHook
+                      : metrics.glyphSize(NotationGlyphs.arpeggiate).width)
+            : 0.0;
+        left += spread;
 
-        final columns = AccidentalColumns.forChord(
-          chord,
-          context.clefFor(chord.staff),
-        );
+        // How far the chord's own ink goes to the left: its noteheads, and
+        // then its accidentals.
+        var ink = reach;
+        final columns = AccidentalColumns.forChord(chord, clef);
         if (columns.columnCount > 0) {
+          // A column is as wide as the widest accidental in it, and they
+          // stand one after another out from the notes.
+          final columnWidths = List.filled(columns.columnCount, 0.0);
           for (final note in chord.notes) {
             final accidental = note.accidental;
             final column = columns.columnOf[note];
             if (accidental == null || column == null) continue;
-            final width = metrics.advanceWidth(
+            var width = metrics.advanceWidth(
               NotationGlyphs.accidental(accidental.type),
             );
-            left = math.max(
-              left,
-              reach + (column + 1) * (width + style.accidentalGap) * scale,
-            );
+            if (accidental.parentheses) {
+              width +=
+                  metrics.advanceWidth(
+                    NotationGlyphs.accidentalParenthesisLeft,
+                  ) +
+                  metrics.advanceWidth(
+                    NotationGlyphs.accidentalParenthesisRight,
+                  );
+            }
+            columnWidths[column] = math.max(columnWidths[column], width);
+          }
+          for (final width in columnWidths) {
+            ink += (width + style.accidentalGap) * scale;
           }
         }
-        return _Extents(left, right);
+        left = math.max(left, ink);
+        // All of it that is drawn, which a syllable hanging out under the
+        // note is not: a grace note may stand over that.
+        var drawn = math.max(reach, ink) + (aside ? headWidth : 0) + spread;
+
+        // The finger that stops a note is written before its notehead, and
+        // before everything else the note has there. Left out of the
+        // reservation it is written over the note before, which in guitar
+        // music, where most notes carry one, is every other note. A staff of
+        // fret numbers prints none.
+        var fingering = 0.0;
+        if (staffClef.sign != ClefSign.tab) {
+          final topLine = (context.detailsFor(chord.staff).staffLines - 1) * 2;
+          var widest = 0.0;
+          var beside = 0;
+          var besideHere = 0;
+          var pastLedger = false;
+          int? below;
+          for (final note in shape.notes) {
+            final finger = note.fingering;
+            final pitch = note.displayPitch;
+            if (finger == null || finger.isEmpty) continue;
+            if (pitch == null || !note.printObject) continue;
+            final figure = NotationGlyphs.fingering(finger);
+            widest = math.max(
+              widest,
+              figure == null
+                  ? metrics
+                        .measureText(
+                          finger,
+                          fontSize: style.textFontSize * 0.8 * scale,
+                        )
+                        .width
+                  : metrics.glyphSize(figure).width *
+                        ChordShape.fingeringScale *
+                        scale,
+            );
+            // Two numbers on notes a second apart, or on the same note twice,
+            // cannot stand one above the other: the upper one is set to the
+            // left of the lower, and takes the room again.
+            final position = clef.staffPositionOf(pitch);
+            besideHere = below != null && position - below <= 1
+                ? besideHere + 1
+                : 1;
+            beside = math.max(beside, besideHere);
+            below = position;
+            // A ledger line reaches past its notehead, and the number stands
+            // clear of it.
+            if (position < -1 || position > topLine + 1) pastLedger = true;
+          }
+          if (beside > 0) {
+            final withFingering =
+                ink +
+                (aside ? headWidth : 0) +
+                spread +
+                (pastLedger ? style.ledgerLineExtension * scale : 0) +
+                beside * (ChordShape.fingeringGap * scale + widest);
+            if (withFingering > left) {
+              fingering = withFingering - left;
+              left = withFingering;
+            }
+            drawn = math.max(drawn, withFingering);
+          }
+        }
+        return _Extents(left, right, fingering: fingering, ink: drawn);
       case final Rest rest:
         final glyph = NotationGlyphs.rest(
           rest.isMeasureRest ? NoteType.whole : rest.rhythm.type,
@@ -503,9 +733,18 @@ class SpacingEngine {
 class _Extents {
   const _Extents(
     this.left,
-    this.right,
-  );
+    this.right, {
+    this.fingering = 0,
+    this.ink = 0,
+  });
 
   final double left;
   final double right;
+
+  /// How much of [left] is finger numbers.
+  final double fingering;
+
+  /// How far the event is drawn to the left, which is [left] less the room
+  /// kept there for something written under or over it.
+  final double ink;
 }

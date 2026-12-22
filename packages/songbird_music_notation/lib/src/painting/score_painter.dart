@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -264,6 +265,13 @@ class ScorePainter extends CustomPainter {
     );
   }
 
+  /// How long each stroke of a dashed slur or tie is, in staff spaces.
+  static const double _curveDash = 0.7;
+
+  /// The white between two strokes of a dashed curve, or two dots of a dotted
+  /// one, before it is evened out over the curve's length.
+  static const double _curveGap = 0.45;
+
   void _paintCurve(
     Canvas canvas,
     CurveElement element,
@@ -279,6 +287,52 @@ class ScorePainter extends CustomPainter {
     final c1 = element.control1 + origin;
     final c2 = element.control2 + origin;
     final bulge = (c1.dy - start.dy).sign * element.thickness;
+
+    if (element.lineStyle != LineStyle.solid) {
+      // A broken curve cannot be that shape: cut into pieces, the taper would
+      // leave the pieces at the ends too thin to see and the ones in the
+      // middle twice as heavy. It is one line of even weight instead, run
+      // down the middle of where the solid shape would have been.
+      final middle = Path()
+        ..moveTo(start.dx, start.dy)
+        ..cubicTo(
+          c1.dx,
+          c1.dy - bulge / 2,
+          c2.dx,
+          c2.dy - bulge / 2,
+          end.dx,
+          end.dy,
+        );
+      final weight = (element.thickness + element.endThickness) / 2;
+      final dotted = element.lineStyle == LineStyle.dotted;
+      final stroke = dotted ? 0.0 : _curveDash;
+      final paint = Paint()
+        ..color = override ?? inkFor(element)
+        ..style = dotted ? PaintingStyle.fill : PaintingStyle.stroke
+        ..strokeWidth = weight
+        ..strokeCap = StrokeCap.round
+        ..isAntiAlias = true;
+      for (final metric in middle.computeMetrics()) {
+        // As many strokes as fit, and then the white between them shared out
+        // so that the curve begins and ends on ink: a slur whose last dash
+        // stops short of its note looks as though it has been cut off.
+        final count = math.max(
+          2,
+          ((metric.length + _curveGap) / (stroke + _curveGap)).round(),
+        );
+        final step = (metric.length - stroke) / (count - 1);
+        for (var i = 0; i < count; i++) {
+          final from = i * step;
+          if (dotted) {
+            final at = metric.getTangentForOffset(from)?.position;
+            if (at != null) canvas.drawCircle(at, weight * 0.75, paint);
+          } else {
+            canvas.drawPath(metric.extractPath(from, from + stroke), paint);
+          }
+        }
+      }
+      return;
+    }
 
     final path = Path()
       ..moveTo(start.dx, start.dy)

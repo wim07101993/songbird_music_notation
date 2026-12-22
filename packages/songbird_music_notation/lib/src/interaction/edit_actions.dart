@@ -391,7 +391,19 @@ ScorePointerTarget? resolvePointer({
   });
 
   final context = part.contextAtMeasure(slot.index);
-  final clef = context.clefFor(closest.staffNumber);
+  // Under an 8va every line of the staff stands for the note an octave above
+  // the one its clef names, and that is the note a click there asks for:
+  // the one that will be drawn where the click was.
+  final staffClef = context.clefFor(closest.staffNumber);
+  final clef = staffClef.copyWith(
+    octaveChange:
+        staffClef.octaveChange +
+        DirectionSpans(part).octavesWrittenBelowSoundingAt(
+          slot.index,
+          position,
+          staff: closest.staffNumber,
+        ),
+  );
   final staffPosition = closest.staffPositionAtPage(point.dy);
   final natural = clef.pitchAtStaffPosition(staffPosition);
   final key = context.keyFor(closest.staffNumber);
