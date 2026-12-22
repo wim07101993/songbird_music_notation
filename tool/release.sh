@@ -9,12 +9,14 @@
 # script refuses to release without one. Those changelog edits are the only
 # changes it lets the working tree have.
 #
-# The script sets the version in each pubspec, commits, tags each package
-# `<package>-v<version>`, checks that pub.dev would take every package, and
-# only then pushes: the commit first, then the tags one at a time. That last
-# part is the reason this script exists: GitHub sends no push event, and so
-# starts no workflow, when more than three tags arrive in one push. Pushing
-# the tags of a release together silently publishes nothing.
+# The script sets the version in each pubspec, makes everything in the
+# workspace that depends on a released package ask for that version of it,
+# commits, tags each package `<package>-v<version>`, checks that pub.dev would
+# take every package, and only then pushes: the commit first, then the tags
+# one at a time. That last part is the reason this script exists: GitHub sends
+# no push event, and so starts no workflow, when more than three tags arrive
+# in one push. Pushing the tags of a release together silently publishes
+# nothing.
 #
 # Everything up to the push happens locally and is undone if a check fails,
 # so a failed run leaves the changelog edits and nothing else behind.
@@ -109,6 +111,13 @@ done
 pubspecs=()
 for package in "${packages[@]}"; do pubspecs+=("packages/$package/pubspec.yaml"); done
 
+# Every pubspec that can name one of the packages as a dependency: a package
+# that is not released here may still depend on one that is.
+workspace_pubspecs=(example/pubspec.yaml)
+for package in "${all_packages[@]}"; do
+  workspace_pubspecs+=("packages/$package/pubspec.yaml")
+done
+
 # Until the push, a failure takes back the version bump, the commit and the
 # tags, keeping the changelog edits.
 release_commit=''
@@ -118,8 +127,8 @@ undo() {
   if [[ -n "$release_commit" && "$(git rev-parse HEAD)" == "$release_commit" ]]; then
     git reset --quiet --soft HEAD~1
   fi
-  git restore --quiet --staged -- "${allowed[@]}" "${pubspecs[@]}"
-  git restore --quiet -- "${pubspecs[@]}"
+  git restore --quiet --staged -- "${allowed[@]}" "${workspace_pubspecs[@]}"
+  git restore --quiet -- "${workspace_pubspecs[@]}"
 }
 trap undo EXIT
 
@@ -129,9 +138,21 @@ for pubspec in "${pubspecs[@]}"; do
   sed -i.bak "s/^version: .*/version: $version/" "$pubspec"
   rm "$pubspec.bak"
 done
+
+# What depends on a released package asks for this version of it. The packages
+# of the workspace are resolved together, so a bound the new version falls
+# outside of, `^0.1.0` when 0.2.0 is released, stops `pub get` right here. And
+# a bound left reaching back to a version without what the dependent now calls
+# is one pub.dev tries, finds broken, and marks the dependent down for.
+for package in "${packages[@]}"; do
+  for pubspec in "${workspace_pubspecs[@]}"; do
+    sed -i.bak -E "s/^(  $package: ).*/\\1^$version/" "$pubspec"
+    rm "$pubspec.bak"
+  done
+done
 flutter pub get >/dev/null
 
-git add -- "${allowed[@]}" "${pubspecs[@]}"
+git add -- "${allowed[@]}" "${workspace_pubspecs[@]}"
 if ((${#packages[@]} == ${#all_packages[@]})); then
   message="release: $version for all four packages"
 else
