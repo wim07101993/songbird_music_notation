@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show Rect;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:songbird_music_notation/songbird_music_notation.dart';
@@ -448,6 +449,126 @@ void main() {
       greaterThan(heads.map((h) => h.bounds.bottom).reduce(math.max) - 0.1),
     );
     expect(box.left, greaterThan(0));
+  });
+
+  group('the sign of a chord to be spread, or not to be', () {
+    Chord sixteenth(Fraction position, List<String> pitches) => Chord(
+      position: position,
+      rhythm: const RhythmicDuration(NoteType.sixteenth),
+      notes: [
+        for (final pitch in pitches)
+          Note(
+            pitch: Pitch.parse(pitch),
+            accidental: pitch.contains('#')
+                ? const Accidental(AccidentalType.sharp)
+                : null,
+          ),
+      ],
+    );
+
+    /// A sixteenth and then [chord], which is as close as two notes are
+    /// written: the first has its stem down, and so no flag out to the right
+    /// that would keep the chord at a distance.
+    StaffLayout staffWith(Chord chord) {
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(2, 4)
+        ..clefs[1] = Clef.treble;
+      measure
+        ..add(sixteenth(Fraction.zero, const ['D5']))
+        ..add(chord);
+      final part = Part(id: 'P1', name: 'Guitar')..measures.add(measure);
+      return LayoutEngine(
+        font: font,
+      ).layout(Score(parts: [part]), width: 60).systems.single.staves.single;
+    }
+
+    Rect boxOf(StaffLayout staff, ElementRole role, {Chord? owner}) => staff
+        .elements
+        .where(
+          (element) =>
+              element.role == role &&
+              (owner == null || identical(element.owner, owner)),
+        )
+        .map((element) => element.bounds)
+        .reduce((a, b) => a.expandToInclude(b));
+
+    for (final (name, spread) in [
+      ('wavy line of a spread chord', true),
+      ('bracket of a chord that is not spread', false),
+    ]) {
+      test('the $name stands before its accidentals', () {
+        // Set against the place the chord stands at, where the accidentals
+        // are, it was drawn down the middle of them.
+        final chord = sixteenth(Fraction(1, 16), const [
+          'F#4',
+          'A4',
+          'C#5',
+          'E5',
+        ]);
+        if (spread) {
+          chord.arpeggiate = true;
+        } else {
+          chord.nonArpeggiate = true;
+        }
+        final staff = staffWith(chord);
+        final sign = boxOf(staff, ElementRole.arpeggio);
+        final accidentals = boxOf(staff, ElementRole.accidental);
+        final heads = boxOf(staff, ElementRole.notehead, owner: chord);
+        expect(sign.right, lessThan(accidentals.left));
+        expect(accidentals.left - sign.right, lessThan(0.6));
+        expect(accidentals.right, lessThanOrEqualTo(heads.left));
+        // And the measure has the room for the one after the other: the
+        // sign is not back over the note before.
+        final before = staff.elements.firstWhere(
+          (element) =>
+              element.role == ElementRole.notehead &&
+              !identical(element.owner, chord),
+        );
+        expect(sign.left, greaterThan(before.bounds.right));
+      });
+    }
+
+    test('stands before a notehead on the far side of the stem', () {
+      // A second under a down stem puts its lower note to the left of where
+      // the chord stands.
+      final chord = sixteenth(Fraction(1, 16), const ['C5', 'D5', 'G5'])
+        ..arpeggiate = true;
+      final staff = staffWith(chord);
+      final sign = boxOf(staff, ElementRole.arpeggio);
+      final heads = boxOf(staff, ElementRole.notehead, owner: chord);
+      expect(heads.width, greaterThan(2));
+      expect(sign.right, lessThan(heads.left));
+      expect(heads.left - sign.right, lessThan(0.6));
+    });
+  });
+
+  test('the showcase spreads a chord that has an accidental', () {
+    for (final built in [layout, wide]) {
+      final staff = built.systems.last.staves.firstWhere(
+        (staff) => staff.elements.any((e) => e.role == ElementRole.arpeggio),
+      );
+      final sign = staff.elements
+          .where((element) => element.role == ElementRole.arpeggio)
+          .map((element) => element.bounds)
+          .reduce((a, b) => a.expandToInclude(b));
+      final chord = staff.elements
+          .firstWhere((element) => element.role == ElementRole.arpeggio)
+          .owner;
+      final natural = staff.elements.singleWhere(
+        (element) =>
+            element.role == ElementRole.accidental &&
+            identical(element.owner, chord),
+      );
+      expect(
+        (natural as GlyphElement).glyph,
+        NotationGlyphs.accidental(AccidentalType.natural),
+      );
+      expect(sign.right, lessThan(natural.bounds.left));
+      // And level with it, which is why it has to.
+      expect(sign.top, lessThan(natural.bounds.bottom));
+      expect(sign.bottom, greaterThan(natural.bounds.top));
+    }
   });
 
   test('a grace note ends before the accidental of the note after it', () {

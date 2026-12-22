@@ -18,7 +18,8 @@ import 'package:songbird_score/songbird_score.dart';
 /// measures in six-eight — are the ones a guitar part is full of and a
 /// renderer meets last: the bar that stands for several of rest, the line of
 /// an 8va, the dashed bracket of a barré, the figures for fingers and
-/// strings, two voices on one notehead, notes in parentheses and at cue size.
+/// strings, two voices on one notehead, notes in parentheses and at cue size,
+/// and a spread chord with an accidental before it.
 Score buildShowcaseScore() {
   final voice = Part(id: 'P1', name: 'Voice', abbreviation: 'V.');
   final viola = Part(id: 'P2', name: 'Viola', abbreviation: 'Vla.');
@@ -559,7 +560,8 @@ void _addViolaCases(Part part) {
 }
 
 /// The right hand goes up out of the staff, and is written an octave lower
-/// under an 8va that stops half way through a measure.
+/// under an 8va that stops half way through a measure. It ends on a spread
+/// chord.
 void _addPianoCases(Part part) {
   final seventh = _measure(7)
     ..add(
@@ -601,17 +603,20 @@ void _addPianoCases(Part part) {
     eighth.add(_note(pitch, _eighth(index), NoteType.eighth));
   }
 
+  // The seventh that leads back to the sign, spread. Its G is not the G
+  // sharp of the key, so it has a natural before it, and the wavy line goes
+  // before that: the two want the same place down the left of the chord.
   final ninth = _measure(9)
     ..rightBarline = Barline(style: BarStyle.lightHeavy)
     ..add(
       Chord(
         position: Fraction.zero,
         notes: [
-          for (final pitch in const ['A4', 'C#5', 'E5'])
+          for (final pitch in const ['A4', 'C#5', 'E5', 'G5'])
             Note(pitch: Pitch.parse(pitch)),
         ],
         rhythm: const RhythmicDuration(NoteType.half, dots: 1),
-      ),
+      )..arpeggiate = true,
     )
     ..add(_note('A2', Fraction.zero, NoteType.half, dots: 1, staff: 2));
 
@@ -694,7 +699,7 @@ void _addGuitarCases(Part part) {
     ..string = 1;
   final ninth = _measure(9)
     ..rightBarline = Barline(style: BarStyle.lightHeavy)
-    ..add(Harmony.parseSymbol('A', position: Fraction.zero)!)
+    ..add(Harmony.parseSymbol('A7', position: Fraction.zero)!)
     ..add(harmonic);
 
   part.measures.addAll([seventh, eighth, ninth]);
