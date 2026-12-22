@@ -646,7 +646,9 @@ class SpacingEngine {
             ink += (width + style.accidentalGap) * scale;
           }
         }
-        left = math.max(left, ink);
+        // The line of a spread chord stands before the accidentals, so the
+        // room for the one is on top of the room for the others.
+        left = math.max(left, ink + spread);
         // All of it that is drawn, which a syllable hanging out under the
         // note is not: a grace note may stand over that.
         var drawn = math.max(reach, ink) + (aside ? headWidth : 0) + spread;

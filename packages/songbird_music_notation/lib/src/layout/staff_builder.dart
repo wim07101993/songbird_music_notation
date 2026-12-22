@@ -862,7 +862,13 @@ class StaffContentBuilder {
           (found, offset) => math.min(found, offset.dx),
         ) -
         parenthesisLeft;
+    final firstAccidental = _elements.length;
     _drawAccidentals(chord, clef, leftmost, scale, placements);
+    // Where the chord begins: at the first of its accidentals if it has
+    // any, and at its noteheads if not.
+    final chordLeft = _elements
+        .skip(firstAccidental)
+        .fold(leftmost, (found, sign) => math.min(found, sign.bounds.left));
     // A chord that has stepped aside still puts its dots past the voice it
     // stepped out of the way of, which is the room the measure reserved for
     // them and where a reader reads them.
@@ -887,7 +893,7 @@ class StaffContentBuilder {
     _placements[chord] = placement;
 
     if (chord.arpeggiate || chord.nonArpeggiate) {
-      _drawArpeggio(chord, placement);
+      _drawArpeggio(chord, placement, chordLeft: chordLeft);
     }
     if (chord.rhythm.type.hasStem) {
       _drawStem(chord, placement);
@@ -910,7 +916,16 @@ class StaffContentBuilder {
   /// A wavy line down the left of the chord for one to be spread, a bracket
   /// for one that is not to be. It is stretched to the height of the chord
   /// rather than repeated, since the font draws it as a single stroke.
-  void _drawArpeggio(Chord chord, _ChordPlacement placement) {
+  ///
+  /// It stands before all of the chord, which begins at [chordLeft]: before
+  /// its accidentals, and before a notehead written on the far side of the
+  /// stem. Set against the place the chord stands at, it was drawn down the
+  /// middle of them.
+  void _drawArpeggio(
+    Chord chord,
+    _ChordPlacement placement, {
+    required double chordLeft,
+  }) {
     final top = placement.topY - 0.5;
     final bottom = placement.bottomY + 0.5;
     final span = math.max(bottom - top, 1.0);
@@ -919,7 +934,7 @@ class StaffContentBuilder {
       // A bracket, which the font has no single glyph for: a stroke down the
       // side of the chord with a hook at each end turned towards it.
       final thickness = style.lines.bracketThickness;
-      final left = placement.x - style.arpeggioGap - style.arpeggioHook;
+      final left = chordLeft - style.arpeggioGap - style.arpeggioHook;
       void stroke(Offset from, Offset to) => _elements.add(
         LineElement(
           from: from,
@@ -945,7 +960,7 @@ class StaffContentBuilder {
     if (step <= 0) return;
     final reach = metrics.glyphRight(glyph) - metrics.glyphLeft(glyph);
     final wide = metrics.glyphTop(glyph) - metrics.glyphBottom(glyph);
-    final left = placement.x - style.arpeggioGap - wide;
+    final left = chordLeft - style.arpeggioGap - wide;
     for (var i = 0; i * step < span; i++) {
       _elements.add(
         GlyphElement(

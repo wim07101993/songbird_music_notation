@@ -21,7 +21,8 @@
 - `Harmony.parseSymbol` reads "N.C.", and a chord of kind `none` prints as
   "N.C." rather than as its root.
 - The showcase score has a guitar part and a second section, in six-eight,
-  with a case for each of the above.
+  with a case for each of the above. It ends on a spread chord that has an
+  accidental.
 
 ## 0.1.2
 

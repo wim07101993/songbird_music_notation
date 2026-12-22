@@ -118,8 +118,8 @@ and a clef change, repeats, hairpins under a keyboard, a tuplet, ornaments and
 a fermata. The five after them are what a guitar part is full of: a
 multi-measure rest, a change of key and metre, an 8va line, the dashed bracket
 of a barré, fingerings and string numbers, chord symbols over short notes, two
-voices on one notehead, notes in parentheses and at cue size, and dashed and
-dotted curves.
+voices on one notehead, notes in parentheses and at cue size, dashed and
+dotted curves, and a spread chord with an accidental.
 
 It starts on Greensleeves — two parts, eight measures — which says nothing about
 how any of this behaves under load. The music-library button in the toolbar

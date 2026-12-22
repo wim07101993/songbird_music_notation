@@ -19,6 +19,9 @@
 - Noteheads and accidentals are drawn in parentheses when the file asks.
 - The accidentals of a chord stand in columns as wide as the widest one in
   each, so a wide accidental no longer reaches across the one beside it.
+- The wavy line of a spread chord, and the bracket of one that is not to be
+  spread, stand before the chord's accidentals and before a notehead on the
+  far side of its stem, instead of being drawn across them.
 - Slurs and ties are drawn dashed or dotted when the file says they are.
 - Notes whose type is marked `size="cue"` are drawn small.
 - Two voices on the same note share one notehead, with a stem each way,

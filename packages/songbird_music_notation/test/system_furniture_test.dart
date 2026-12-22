@@ -276,6 +276,9 @@ void main() {
     for (final staff in showcaseStaves()) {
       for (final element in staff.elements) {
         if (element is! GlyphElement) continue;
+        // The wave of a spread chord is laid on its side, and its box with
+        // it: what the font calls its top is then its left.
+        if (element.rotation != 0) continue;
         final top = metrics.glyphTop(element.glyph) * element.scaleY;
         expect(
           element.bounds.top,
