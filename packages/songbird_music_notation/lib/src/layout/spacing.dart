@@ -28,6 +28,12 @@ class SpacingColumn {
   /// accidentals.
   double leftExtent = 0;
 
+  /// How much of [leftExtent] is finger numbers, standing before everything
+  /// else here. A number is small enough to be written in the white that is
+  /// kept between two notes, so only what does not fit there moves the notes
+  /// apart.
+  double fingeringExtent = 0;
+
   /// How far the widest thing reaches right, mostly the notehead and its dots.
   double rightExtent = 0;
 
@@ -134,6 +140,8 @@ class SpacingEngine {
     // room a moment needs for them is what they add up to and not the widest
     // of them. Kept per staff of a part, since that is how they are laid out.
     final graceWidth = <(int, int, Fraction), double>{};
+    // How far each column reaches left before its finger numbers are counted.
+    final withoutFingering = <SpacingColumn, double>{};
     var hasClefChange = false;
     var hasKeyChange = false;
     var hasTimeChange = false;
@@ -208,6 +216,10 @@ class SpacingEngine {
           graceWidth[key] = (graceWidth[key] ?? 0) + extents.left;
         } else {
           column.leftExtent = math.max(column.leftExtent, extents.left);
+          withoutFingering[column] = math.max(
+            withoutFingering[column] ?? 0,
+            extents.left - extents.fingering,
+          );
         }
         column.rightExtent = math.max(column.rightExtent, extents.right);
         if (column.shortestDuration.isZero ||
@@ -222,6 +234,14 @@ class SpacingEngine {
       final column = columns[entry.key.$3];
       if (column == null) continue;
       column.leftExtent = math.max(column.leftExtent, entry.value);
+      withoutFingering[column] = math.max(
+        withoutFingering[column] ?? 0,
+        entry.value,
+      );
+    }
+    for (final column in columns.values) {
+      column.fingeringExtent =
+          column.leftExtent - (withoutFingering[column] ?? 0);
     }
 
     // A measure that prints a clef or a key at its head gives that the closer
@@ -266,8 +286,13 @@ class SpacingEngine {
       final next = ordered[i + 1];
       final duration = next.position - column.position;
       final ideal = durationSpace(duration);
-      final minimum =
-          column.rightExtent + next.leftExtent + style.minimumNoteSpacing * 0.4;
+      // The white kept between two notes is where a finger number is
+      // written, when it fits there with a little white of its own before it.
+      final white = math.max(
+        style.minimumNoteSpacing * 0.4 - next.fingeringExtent,
+        _whiteBeforeFingering,
+      );
+      final minimum = column.rightExtent + next.leftExtent + white;
       column.advance = math.max(ideal, minimum);
       x += column.advance;
     }
@@ -356,6 +381,9 @@ class SpacingEngine {
   /// The white kept between one chord symbol and the next, so that two of
   /// them read as two.
   static const double _chordSymbolGap = 0.8;
+
+  /// The white left before a finger number, between it and the note before.
+  static const double _whiteBeforeFingering = 0.25;
 
   /// The ideal space for a note lasting [duration], in staff spaces.
   double durationSpace(Fraction duration) {
@@ -554,17 +582,21 @@ class SpacingEngine {
 
         // And a voice that steps out of another's way needs the room it steps
         // into, or it is drawn back over the note before it.
-        if (_stepsAside(chord, measure, context, clef)) left += headWidth;
+        final aside = _stepsAside(chord, measure, context, clef);
+        if (aside) left += headWidth;
 
         // A chord to be spread carries a wavy line down its left side.
-        if (chord.arpeggiate || chord.nonArpeggiate) {
-          left +=
-              style.arpeggioGap +
-              (chord.nonArpeggiate
-                  ? style.arpeggioHook
-                  : metrics.glyphSize(NotationGlyphs.arpeggiate).width);
-        }
+        final spread = chord.arpeggiate || chord.nonArpeggiate
+            ? style.arpeggioGap +
+                  (chord.nonArpeggiate
+                      ? style.arpeggioHook
+                      : metrics.glyphSize(NotationGlyphs.arpeggiate).width)
+            : 0.0;
+        left += spread;
 
+        // How far the chord's own ink goes to the left: its noteheads, and
+        // then its accidentals.
+        var ink = reach;
         final columns = AccidentalColumns.forChord(chord, clef);
         if (columns.columnCount > 0) {
           for (final note in chord.notes) {
@@ -583,13 +615,73 @@ class SpacingEngine {
                     NotationGlyphs.accidentalParenthesisRight,
                   );
             }
-            left = math.max(
-              left,
+            ink = math.max(
+              ink,
               reach + (column + 1) * (width + style.accidentalGap) * scale,
             );
           }
         }
-        return _Extents(left, right);
+        left = math.max(left, ink);
+
+        // The finger that stops a note is written before its notehead, and
+        // before everything else the note has there. Left out of the
+        // reservation it is written over the note before, which in guitar
+        // music, where most notes carry one, is every other note. A staff of
+        // fret numbers prints none.
+        var fingering = 0.0;
+        if (staffClef.sign != ClefSign.tab) {
+          final topLine = (context.detailsFor(chord.staff).staffLines - 1) * 2;
+          var widest = 0.0;
+          var beside = 0;
+          var besideHere = 0;
+          var pastLedger = false;
+          int? below;
+          for (final note in shape.notes) {
+            final finger = note.fingering;
+            final pitch = note.displayPitch;
+            if (finger == null || finger.isEmpty) continue;
+            if (pitch == null || !note.printObject) continue;
+            final figure = NotationGlyphs.fingering(finger);
+            widest = math.max(
+              widest,
+              figure == null
+                  ? metrics
+                        .measureText(
+                          finger,
+                          fontSize: style.textFontSize * 0.8 * scale,
+                        )
+                        .width
+                  : metrics.glyphSize(figure).width *
+                        ChordShape.fingeringScale *
+                        scale,
+            );
+            // Two numbers on notes a second apart, or on the same note twice,
+            // cannot stand one above the other: the upper one is set to the
+            // left of the lower, and takes the room again.
+            final position = clef.staffPositionOf(pitch);
+            besideHere = below != null && position - below <= 1
+                ? besideHere + 1
+                : 1;
+            beside = math.max(beside, besideHere);
+            below = position;
+            // A ledger line reaches past its notehead, and the number stands
+            // clear of it.
+            if (position < -1 || position > topLine + 1) pastLedger = true;
+          }
+          if (beside > 0) {
+            final withFingering =
+                ink +
+                (aside ? headWidth : 0) +
+                spread +
+                (pastLedger ? style.ledgerLineExtension * scale : 0) +
+                beside * (ChordShape.fingeringGap * scale + widest);
+            if (withFingering > left) {
+              fingering = withFingering - left;
+              left = withFingering;
+            }
+          }
+        }
+        return _Extents(left, right, fingering: fingering);
       case final Rest rest:
         final glyph = NotationGlyphs.rest(
           rest.isMeasureRest ? NoteType.whole : rest.rhythm.type,
@@ -612,9 +704,13 @@ class SpacingEngine {
 class _Extents {
   const _Extents(
     this.left,
-    this.right,
-  );
+    this.right, {
+    this.fingering = 0,
+  });
 
   final double left;
   final double right;
+
+  /// How much of [left] is finger numbers.
+  final double fingering;
 }

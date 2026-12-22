@@ -1168,22 +1168,19 @@ class StaffContentBuilder {
     }
   }
 
-  /// How big a fingering or a plucking letter is drawn, next to the size the
-  /// font cuts it at. They are read at a glance, between notes, and at full
-  /// size they are as heavy as the noteheads.
-  static const double _fingeringScale = 0.85;
-
-  /// The same for a string number, which the font draws two spaces across.
+  /// How big a string number is drawn, next to the size the font cuts it at,
+  /// which is two spaces across.
   static const double _stringNumberScale = 0.7;
 
   /// Draws how the notes of [chord] are played: the fingers that stop and
   /// pluck them, the strings they are on, the circle of a harmonic.
   ///
-  /// They are stacked outside the chord, clear of its stem and of whatever it
-  /// already carries, and each kind is stacked in the order of the notes it
-  /// belongs to: the figure for the top note of a chord is the top figure.
-  /// That is how a player reads three fingerings over a three-note chord, and
-  /// it is why they are kept per note rather than per chord.
+  /// The finger that stops a note is written at its notehead, which is where
+  /// a guitarist reads it: over the far end of the stem it is a figure about
+  /// the chord, and in a chord of three there is no telling whose. The rest
+  /// are stacked outside the chord, clear of its stem and of whatever it
+  /// already carries, each kind in the order of the notes it belongs to, so
+  /// that the string of the top note of a chord is the top string.
   void _drawTechniques(
     Chord chord,
     _ChordPlacement placement, {
@@ -1289,23 +1286,97 @@ class StaffContentBuilder {
       }
     }
     for (final note in notes) {
-      final finger = note.fingering;
-      if (finger == null || finger.isEmpty) continue;
-      final glyph = NotationGlyphs.fingering(finger);
-      if (glyph == null) {
-        words(finger, note);
-      } else {
-        sign(glyph, _fingeringScale, note);
-      }
-    }
-    for (final note in notes) {
       final finger = note.pluck;
       if (finger == null || finger.isEmpty) continue;
       final glyph = NotationGlyphs.pluck(finger);
       if (glyph == null) {
         words(finger, note, italic: true);
       } else {
-        sign(glyph, _fingeringScale, note);
+        sign(glyph, ChordShape.fingeringScale, note);
+      }
+    }
+
+    // The finger that stops a note, before its notehead and level with it.
+    // From the lowest note up, so that of two numbers that cannot stand one
+    // above the other it is the lower that keeps its place.
+    final scale = ChordShape.fingeringScale * placement.scale;
+    final gap = ChordShape.fingeringGap * placement.scale;
+    for (final note in printed) {
+      final finger = note.fingering;
+      final head = placement.notePositions[note];
+      if (finger == null || finger.isEmpty || head == null) continue;
+      final glyph = NotationGlyphs.fingering(finger);
+      final fontSize = style.textFontSize * 0.8 * placement.scale;
+      final box = glyph == null
+          ? Size(
+              metrics.measureText(finger, fontSize: fontSize).width,
+              fontSize * 0.7,
+            )
+          : metrics.glyphSize(glyph) * scale;
+
+      // Before whatever the note already has on that side: its accidental,
+      // a parenthesis, the end of a ledger line, the wavy line of a spread
+      // chord, the number of the note a second below.
+      var right = head.dx - gap;
+      for (var moved = true; moved;) {
+        moved = false;
+        final room = Rect.fromLTRB(
+          right - box.width,
+          head.dy - box.height / 2,
+          right,
+          head.dy + box.height / 2,
+        ).inflate(0.05);
+        for (final element in _elements) {
+          final inTheWay = switch (element.role) {
+            ElementRole.notehead ||
+            ElementRole.accidental ||
+            ElementRole.parenthesis ||
+            ElementRole.ledgerLine ||
+            ElementRole.arpeggio ||
+            ElementRole.technique => element.bounds.overlaps(room),
+            _ => false,
+          };
+          if (!inTheWay) continue;
+          right = element.bounds.left - gap;
+          moved = true;
+          break;
+        }
+      }
+
+      if (glyph == null) {
+        _elements.add(
+          TextElement(
+            text: finger,
+            origin: Offset(right, head.dy + box.height / 2),
+            fontSize: fontSize,
+            alignment: TextAlignment.right,
+            role: ElementRole.technique,
+            measuredWidth: box.width,
+            source: note,
+            owner: chord,
+          ),
+        );
+      } else {
+        _elements.add(
+          GlyphElement(
+            glyph: glyph,
+            // Placed by its ink, which the font draws a little to the right
+            // of the origin and standing on it.
+            origin: Offset(
+              right - metrics.glyphRight(glyph) * scale,
+              head.dy +
+                  (metrics.glyphTop(glyph) + metrics.glyphBottom(glyph)) /
+                      2 *
+                      scale,
+            ),
+            role: ElementRole.technique,
+            scale: scale,
+            size: box,
+            aboveOrigin: metrics.glyphTop(glyph) * scale,
+            source: note,
+            owner: chord,
+          ),
+        );
       }
     }
   }

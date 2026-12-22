@@ -7,8 +7,10 @@
   to the pitch drawn there.
 - A bracket direction is drawn: the dashed line after a barré, hooked the way
   each end asks for.
-- Fingerings, plucking fingers, string numbers and the circle of a harmonic
-  are drawn above the note they belong to, from the music font.
+- The finger that stops a note is written before its notehead, and before
+  its accidental if it has one. Plucking fingers, string numbers and the
+  circle of a harmonic are drawn above the note they belong to. All of them
+  come from the music font.
 - A run of measures a file marks as a multi-measure rest is printed as one
   measure with an H-bar and the count over it, as far as every part is silent
   and nothing in the run has to be printed.
@@ -26,8 +28,8 @@
 - Key signatures are written in the pattern each clef has, so the sharps of
   a tenor, alto or bass clef stand where a reader of that clef expects them.
 - New `ElementRole` values `parenthesis`, `technique`, `octaveLine` and
-  `directionLine`, `CurveElement.lineStyle`, and the `DirectionSpans` index
-  of a part's octave lines and brackets.
+  `directionLine`, `CurveElement.lineStyle`, `SpacingColumn.fingeringExtent`,
+  and the `DirectionSpans` index of a part's octave lines and brackets.
 
 ## 0.1.2
 

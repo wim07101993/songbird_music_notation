@@ -165,7 +165,7 @@ void main() {
   group('how a guitarist is told to play a note', () {
     String technical(String children) => '<technical>$children</technical>';
 
-    test('is drawn from the music font, over the note', () {
+    test('is drawn from the music font', () {
       final staff = staffOf('''
 <measure number="1">${attributesXml()}
   ${noteXml('E5', type: 'whole', duration: 16, notations: technical('<fingering>2</fingering><pluck>m</pluck><string>3</string>'))}
@@ -178,15 +178,32 @@ void main() {
         SmuflGlyphs.fingeringMLower,
         SmuflGlyphs.guitarString3,
       });
+      for (final sign in signs) {
+        expect(sign.source, same(head.source));
+      }
+    });
 
+    test('has its string and the hand that plucks it over the note', () {
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E5', type: 'whole', duration: 16, notations: technical('<fingering>2</fingering><pluck>m</pluck><string>3</string>'))}
+</measure>
+''');
+      final head = glyphsOf(staff, ElementRole.notehead).single;
       final top = staff.geometry.lineY(staff.geometry.lineCount);
       final centre = head.bounds.center.dx;
-      for (final sign in signs) {
+      for (final glyph in [
+        SmuflGlyphs.fingeringMLower,
+        SmuflGlyphs.guitarString3,
+      ]) {
+        final sign = glyphsOf(
+          staff,
+          ElementRole.technique,
+        ).singleWhere((sign) => sign.glyph == glyph);
         expect(sign.bounds.bottom, lessThan(top));
         expect(sign.bounds.bottom, lessThan(head.bounds.top));
         // To within the bearing the font gives each figure.
         expect(sign.bounds.center.dx, closeTo(centre, 0.1));
-        expect(sign.source, same(head.source));
       }
     });
 
@@ -200,13 +217,15 @@ void main() {
           staff.elements
               .whereType<GlyphElement>()
               .where((element) => element.role == ElementRole.technique)
+              // The finger that stops the note is not one of the stack: it
+              // is written at the notehead.
+              .where((element) => element.glyph != SmuflGlyphs.fingering2)
               .toList()
             // From the staff outwards.
             ..sort((a, b) => b.bounds.bottom.compareTo(a.bounds.bottom));
       expect(signs.map((sign) => sign.glyph), [
         SmuflGlyphs.stringsHarmonic,
         SmuflGlyphs.guitarString3,
-        SmuflGlyphs.fingering2,
         SmuflGlyphs.fingeringMLower,
       ]);
       for (var i = 1; i < signs.length; i++) {
@@ -271,6 +290,10 @@ void main() {
         (element) => element.role == ElementRole.technique,
       );
       expect(words.single.text, '2-3');
+      // Where the number it stands for would be: ending before the notehead.
+      final head = glyphsOf(staff, ElementRole.notehead).single;
+      expect(words.single.alignment, TextAlignment.right);
+      expect(words.single.origin.dx, lessThan(head.bounds.left));
     });
 
     test('is left to the numbers on a tablature staff', () {
@@ -287,6 +310,215 @@ void main() {
       expect(
         staff.elements.where((e) => e.role == ElementRole.technique),
         isEmpty,
+      );
+    });
+  });
+
+  group('the finger that stops a note', () {
+    String finger(String number) =>
+        '<technical><fingering>$number</fingering></technical>';
+
+    GlyphElement numberOn(StaffLayout staff, GlyphElement head) => glyphsOf(
+      staff,
+      ElementRole.technique,
+    ).singleWhere((number) => identical(number.source, head.source));
+
+    // Not far from it, either: nearer than the number is wide.
+    void expectJustBefore(GlyphElement number, double edge) {
+      expect(number.bounds.right, lessThanOrEqualTo(edge));
+      expect(edge - number.bounds.right, lessThan(0.7));
+    }
+
+    for (final (pitch, stem) in [('F4', 'up'), ('C5', 'down')]) {
+      test('is written before its notehead under a stem $stem', () {
+        final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml(pitch, type: 'half', duration: 8, notations: finger('2'))}
+  ${noteXml(pitch, type: 'half', duration: 8)}
+</measure>
+''');
+        final head = glyphsOf(staff, ElementRole.notehead).first;
+        final number = numberOn(staff, head);
+        expect(number.glyph, SmuflGlyphs.fingering2);
+        expectJustBefore(number, head.bounds.left);
+        // Level with the head, and so nowhere near the far end of the stem.
+        expect(number.bounds.center.dy, closeTo(head.origin.dy, 0.05));
+      });
+    }
+
+    test('is written at its own note of a chord', () {
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('F4', notations: finger('1'))}
+  ${noteXml('A4', chord: true, notations: finger('2'))}
+  ${noteXml('C5', chord: true, notations: finger('4'))}
+  ${noteXml('F4', type: 'half', duration: 8, dots: 1)}
+</measure>
+''');
+      final heads = glyphsOf(staff, ElementRole.notehead).take(3).toList()
+        // From the bottom of the chord up.
+        ..sort((a, b) => b.origin.dy.compareTo(a.origin.dy));
+      final numbers = [for (final head in heads) numberOn(staff, head)];
+      expect(numbers.map((number) => number.glyph), [
+        SmuflGlyphs.fingering1,
+        SmuflGlyphs.fingering2,
+        SmuflGlyphs.fingering4,
+      ]);
+      for (var i = 0; i < heads.length; i++) {
+        expectJustBefore(numbers[i], heads[i].bounds.left);
+        expect(
+          numbers[i].bounds.center.dy,
+          closeTo(heads[i].origin.dy, 0.05),
+        );
+      }
+      // One above the other, each to be read on its own.
+      for (var i = 1; i < numbers.length; i++) {
+        expect(
+          numbers[i].bounds.bottom,
+          lessThanOrEqualTo(numbers[i - 1].bounds.top),
+        );
+      }
+    });
+
+    test('is written before the accidental of a note that has one', () {
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('F#4', type: 'whole', duration: 16, accidental: '<accidental>sharp</accidental>', notations: finger('3'))}
+</measure>
+''');
+      final head = glyphsOf(staff, ElementRole.notehead).single;
+      final sharp = glyphsOf(staff, ElementRole.accidental).single;
+      final number = numberOn(staff, head);
+      expectJustBefore(number, sharp.bounds.left);
+      expect(sharp.bounds.right, lessThanOrEqualTo(head.bounds.left));
+      expect(number.bounds.center.dy, closeTo(head.origin.dy, 0.05));
+    });
+
+    test('stands clear of the ledger line of a note off the staff', () {
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('A3', type: 'whole', duration: 16, notations: finger('3'))}
+</measure>
+''');
+      final head = glyphsOf(staff, ElementRole.notehead).single;
+      final ledgers = staff.elements.whereType<LineElement>().where(
+        (line) => line.role == ElementRole.ledgerLine,
+      );
+      expect(ledgers, isNotEmpty);
+      final number = numberOn(staff, head);
+      for (final ledger in ledgers) {
+        expect(number.bounds.right, lessThan(ledger.bounds.left));
+      }
+    });
+
+    test('is set beside the number of the note a second below', () {
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('F4', type: 'whole', duration: 16, notations: finger('1'))}
+  ${noteXml('G4', type: 'whole', duration: 16, chord: true, notations: finger('2'))}
+</measure>
+''');
+      final numbers = glyphsOf(staff, ElementRole.technique);
+      expect(numbers, hasLength(2));
+      expect(numbers.first.bounds.overlaps(numbers.last.bounds), isFalse);
+      // The two are too close in height to be one above the other.
+      expect(
+        numbers.first.bounds.right,
+        lessThanOrEqualTo(numbers.last.bounds.left),
+      );
+      for (final head in glyphsOf(staff, ElementRole.notehead)) {
+        for (final number in numbers) {
+          expect(number.bounds.overlaps(head.bounds), isFalse);
+        }
+      }
+    });
+
+    test('is given the room it needs between two notes close together', () {
+      // Sixteenths, each a second with a finger on both its notes. The two
+      // numbers stand side by side, which is more than the white between
+      // one sixteenth and the next: spaced for their heads alone, each pair
+      // would be written over the chord before it.
+      final sixteenths = [
+        for (var i = 0; i < 16; i++) ...[
+          noteXml('F4', type: '16th', duration: 1, notations: finger('1')),
+          noteXml(
+            'G4',
+            type: '16th',
+            duration: 1,
+            chord: true,
+            notations: finger('2'),
+          ),
+        ],
+      ].join();
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}$sixteenths</measure>
+''', width: 400);
+      final heads = glyphsOf(staff, ElementRole.notehead);
+      final numbers = glyphsOf(staff, ElementRole.technique);
+      expect(heads, hasLength(32));
+      expect(numbers, hasLength(32));
+      for (var chord = 1; chord < 16; chord++) {
+        final before = heads
+            .sublist(chord * 2 - 2, chord * 2)
+            .map((head) => head.bounds.right)
+            .reduce((a, b) => a > b ? a : b);
+        for (final number in numbers.sublist(chord * 2, chord * 2 + 2)) {
+          expect(number.bounds.left, greaterThan(before));
+        }
+      }
+    });
+
+    test('is written in the white there already is between two notes', () {
+      // Quarter notes are set further apart than a number is wide, and a
+      // number on each of them moves none of them.
+      String quarters(String notations) =>
+          '''
+<measure number="1">${attributesXml()}
+  ${noteXml('F4', notations: notations)}
+  ${noteXml('A4', notations: notations)}
+  ${noteXml('G4', notations: notations)}
+  ${noteXml('B4', notations: notations)}
+</measure>
+<measure number="2">${noteXml('C5', type: 'whole', duration: 16)}</measure>
+''';
+      List<double> headsOf(String measures) => [
+        for (final head in glyphsOf(
+          staffOf(measures, width: 400),
+          ElementRole.notehead,
+        ))
+          head.origin.dx,
+      ];
+      final plain = headsOf(quarters(''));
+      final fingered = headsOf(quarters(finger('3')));
+      // The first note of the measure is another matter: its number needs
+      // room the barline does not leave it. From there on, nothing moves.
+      for (var i = 1; i < 4; i++) {
+        expect(
+          fingered[i] - fingered[0],
+          closeTo(plain[i] - plain[0], 1e-9),
+        );
+      }
+    });
+
+    test('takes no room on a staff of fret numbers', () {
+      String tab(String notations) =>
+          '''
+<measure number="1">
+  <attributes><divisions>4</divisions>
+    <time><beats>4</beats><beat-type>4</beat-type></time>
+    <clef><sign>TAB</sign><line>5</line></clef>
+    <staff-details><staff-lines>6</staff-lines></staff-details>
+  </attributes>
+  ${noteXml('E4', type: 'half', duration: 8, notations: '<technical><string>1</string><fret>0</fret>$notations</technical>')}
+  ${noteXml('G4', type: 'half', duration: 8, notations: '<technical><string>1</string><fret>3</fret>$notations</technical>')}
+</measure>
+''';
+      double widthOf(String measures) => LayoutEngine(
+        font: font,
+      ).layout(scoreOfMeasures(measures), width: 80).systems.single.width;
+      expect(
+        widthOf(tab('<fingering>2</fingering>')),
+        closeTo(widthOf(tab('')), 1e-9),
       );
     });
   });

@@ -37,6 +37,15 @@ class ChordShape {
   /// The white between a notehead and a parenthesis round it.
   static const double parenthesisGap = 0.1;
 
+  /// How big a finger number or a plucking letter is drawn, next to the size
+  /// the font cuts it at. They are read at a glance, between notes, and at
+  /// full size they are as heavy as the noteheads.
+  static const double fingeringScale = 0.85;
+
+  /// The white between a finger number and what it is written before: its
+  /// notehead, or the accidental of a note that has one.
+  static const double fingeringGap = 0.4;
+
   /// The chord's noteheads, low to high.
   final List<Note> notes;
 
