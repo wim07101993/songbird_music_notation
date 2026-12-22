@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.0
 
 - Read and written: the `size` of a note's `<type>`, `parentheses` on a
   `<notehead>`, the `line-type` of a `<slur>` and a `<tied>`, `<bracket>`
@@ -10,6 +10,7 @@
   apart.
 - A note under an `<octave-shift>` that has no `<stem>` gets the stem of
   where it is written, not of where it sounds.
+- **Requires `songbird_score` 0.2.0.**
 
 ## 0.1.2
 

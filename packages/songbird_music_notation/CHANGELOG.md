@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.0
 
 - An octave line is drawn: the `8va`, `8vb`, `15ma` or `15mb` sign, a dashed
   line as far as the passage reaches and a hook where it ends, carried on
@@ -36,9 +36,12 @@
 - Key signatures are written in the pattern each clef has, so the sharps of
   a tenor, alto or bass clef stand where a reader of that clef expects them.
 - New `ElementRole` values `parenthesis`, `technique`, `octaveLine` and
-  `directionLine`, `CurveElement.lineStyle`, `SpacingColumn.fingeringExtent`
-  and `SpacingEngine.inkLeftOf`. `SpacingEngine.planMeasure` takes the
+  `directionLine`. **A `switch` over every `ElementRole` needs a case for
+  each of the four.**
+- New `CurveElement.lineStyle`, `SpacingColumn.fingeringExtent` and
+  `SpacingEngine.inkLeftOf`. `SpacingEngine.planMeasure` takes the
   `DirectionSpans` of each part, which `songbird_score` provides.
+- **Requires `songbird_score` and `songbird_smufl` 0.2.0.**
 
 ## 0.1.2
 

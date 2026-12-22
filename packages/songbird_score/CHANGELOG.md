@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.0
 
 - `Note` carries `fingering`, `pluck`, `harmonic` and `parentheses`, and
   `Note.copy` keeps them along with `string`, `fret`, `printObject` and
@@ -9,7 +9,8 @@
 - `Slur.lineStyle` and `Tie.lineStyle` say whether a curve is solid, dashed
   or dotted.
 - `BracketDirection` is the start or stop of a line drawn along the staff,
-  such as the one after a barré.
+  such as the one after a barré. **It is a new kind of `DirectionType`, so a
+  `switch` over every kind needs a case for it.**
 - A `Direction` created without a placement goes above the staff when it
   opens an 8va.
 - `DirectionSpans` pairs the start of each octave line and bracket of a part
