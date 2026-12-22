@@ -445,6 +445,46 @@ void main() {
       expect(spans.octavesWrittenBelowSounding(last), -1);
     });
 
+    test('a line on one staff is not ended by one begun on the other', () {
+      // Both number 1, which a file may do: it writes the upper staff to
+      // the end of the measure, line and all, before it starts on the lower
+      // one. In the order they sound the lower line begins while the upper
+      // is still running, and it was taken for the next line of that staff.
+      Chord quarterOn(int staff, int beat) => Chord(
+        position: Fraction(beat, 4),
+        staff: staff,
+        rhythm: const RhythmicDuration(NoteType.quarter),
+        notes: [Note(pitch: Pitch.parse('C5'))],
+      );
+      Direction shiftOn(int staff, OctaveShiftType type, int beat) => Direction(
+        position: Fraction(beat, 4),
+        staff: staff,
+        types: [OctaveShiftDirection(type)],
+      );
+      final upper = [for (var beat = 0; beat < 4; beat++) quarterOn(1, beat)];
+      final lower = [for (var beat = 0; beat < 4; beat++) quarterOn(2, beat)];
+      final spans = DirectionSpans(
+        partOf([
+          [
+            shiftOn(1, OctaveShiftType.down, 0),
+            ...upper,
+            shiftOn(1, OctaveShiftType.stop, 4),
+            ...lower.take(2),
+            shiftOn(2, OctaveShiftType.up, 2),
+            ...lower.skip(2),
+            shiftOn(2, OctaveShiftType.stop, 4),
+          ],
+        ]),
+      );
+      expect(spans.all, hasLength(2));
+      expect(upper.map(spans.octavesWrittenBelowSounding), [1, 1, 1, 1]);
+      expect(lower.map(spans.octavesWrittenBelowSounding), [0, 0, -1, -1]);
+      for (final span in spans.all) {
+        expect(span.stop, isNotNull);
+        expect(span.stop!.staff, span.staff);
+      }
+    });
+
     test('a direction that only closes a line prints nothing itself', () {
       final stop = shift(OctaveShiftType.stop, Fraction.one);
       final start = shift(OctaveShiftType.down, Fraction.zero);

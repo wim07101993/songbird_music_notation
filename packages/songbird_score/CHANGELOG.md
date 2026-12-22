@@ -12,6 +12,12 @@
   such as the one after a barré.
 - A `Direction` created without a placement goes above the staff when it
   opens an 8va.
+- `DirectionSpans` pairs the start of each octave line and bracket of a part
+  with its stop, and says how far from where it sounds a note under an
+  octave line is written. Lines on different staves are paired apart, so two
+  that share a number do not end one another.
+- `Beaming.applyStemDirections` takes those `spans`, and turns the stem of a
+  note under an octave line by where the note is written.
 - `Harmony.parseSymbol` reads "N.C.", and a chord of kind `none` prints as
   "N.C." rather than as its root.
 - The showcase score has a guitar part and a second section, in six-eight,

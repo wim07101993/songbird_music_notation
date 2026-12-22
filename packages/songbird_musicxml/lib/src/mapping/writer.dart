@@ -729,28 +729,32 @@ class _PartWriter {
     final items = <dom.NotationsItem>[];
 
     if (note.tied) {
-      // The side the tie is bowed to is written on the note it starts from,
-      // which is where a reader looks for it.
+      // The side the tie is bowed to and the line it is drawn in are written
+      // on the note it starts from, which is where a reader looks for them,
+      // and on the element that starts it: a note that ends one tie and
+      // begins the next has one for each, and the one that ends a tie says
+      // nothing about the tie that follows.
       final tie = _startsAt[chord]
           ?.whereType<model.Tie>()
           .where((tie) => identical(chord.notes[tie.startNoteIndex], note))
           .firstOrNull;
       for (final type in _tiedTypes(note.tie)) {
+        final starts = type == dom.TiedType.start;
         items.add(
           dom.NotationsItem(
             tied: dom.Tied(
               type: type,
-              orientation: switch (tie?.orientation) {
+              orientation: switch (starts ? tie?.orientation : null) {
                 model.LineOrientation.over => dom.OverUnder.over,
                 model.LineOrientation.under => dom.OverUnder.under,
                 _ => null,
               },
-              placement: switch (tie?.placement) {
+              placement: switch (starts ? tie?.placement : null) {
                 model.Placement.above => dom.AboveBelow.above,
                 model.Placement.below => dom.AboveBelow.below,
                 null => null,
               },
-              lineType: _lineType(tie?.lineStyle),
+              lineType: starts ? _lineType(tie?.lineStyle) : null,
             ),
           ),
         );
@@ -890,7 +894,12 @@ class _PartWriter {
       if (note.tied)
         for (final type in _tiedTypes(note.tie))
           dom.NotationsItem(
-            tied: dom.Tied(type: type, lineType: _lineType(tie?.lineStyle)),
+            tied: dom.Tied(
+              type: type,
+              lineType: type == dom.TiedType.start
+                  ? _lineType(tie?.lineStyle)
+                  : null,
+            ),
           ),
       if (technical != null) dom.NotationsItem(technical: technical),
     ];

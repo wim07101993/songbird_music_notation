@@ -79,7 +79,8 @@ class ChordShape {
   /// of the accompaniment is written, and two heads side by side there read
   /// as a second that is not in the music. Only a unison whose heads differ —
   /// a half note against a quarter, a dotted note against a plain one — still
-  /// has to be written as two.
+  /// has to be written as two, and so has one of whole notes: it is the two
+  /// stems that say one head is two voices, and a whole note has none.
   static bool stepsAsideFrom(
     Chord chord,
     Chord other,
@@ -95,6 +96,7 @@ class ChordShape {
 
     // Whether the two chords draw their heads alike and hang them from
     // opposite sides, so that a note they have in common can be one head.
+    // Without a stem each there is nothing to show for the second voice.
     final type = chord.rhythm.type;
     final otherType = other.rhythm.type;
     final alike =
@@ -103,7 +105,8 @@ class ChordShape {
             : type == otherType) &&
         chord.rhythm.dots == other.rhythm.dots &&
         chord.isCueSized == other.isCueSized &&
-        (myStem != theirStem || !type.hasStem);
+        type.hasStem &&
+        myStem != theirStem;
 
     var touching = false;
     var apart = false;

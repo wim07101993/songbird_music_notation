@@ -983,6 +983,14 @@ class _PartReader {
           if (item.tied != null) item.tied!,
     ];
     final drawsTie = tied.isNotEmpty;
+    // A note that ends one tie and begins the next has an element for each,
+    // and what is written on one of them says nothing about the other tie.
+    final stopping = tied
+        .where((tied) => tied.type == dom.TiedType.stop)
+        .firstOrNull;
+    final starting = tied
+        .where((tied) => tied.type == dom.TiedType.start)
+        .firstOrNull;
 
     if (stopsTie) {
       final open = _pendingTies.remove(key);
@@ -999,14 +1007,10 @@ class _PartReader {
             // usually written on the note the tie starts from, but a file is
             // free to write it on the one it ends at.
             orientation: _orientation(
-              open.orientation ?? tied.firstOrNull?.orientation,
+              open.orientation ?? stopping?.orientation,
             ),
-            placement: _placement(
-              open.placement ?? tied.firstOrNull?.placement,
-            ),
-            lineStyle: _lineStyle(
-              open.lineType ?? tied.firstOrNull?.lineType,
-            ),
+            placement: _placement(open.placement ?? stopping?.placement),
+            lineStyle: _lineStyle(open.lineType ?? stopping?.lineType),
           ),
         );
       } else {
@@ -1018,9 +1022,9 @@ class _PartReader {
         chord,
         note,
         drawsTie,
-        orientation: tied.firstOrNull?.orientation,
-        placement: tied.firstOrNull?.placement,
-        lineType: tied.firstOrNull?.lineType,
+        orientation: starting?.orientation,
+        placement: starting?.placement,
+        lineType: starting?.lineType,
       );
     }
   }
@@ -1422,6 +1426,11 @@ class _PartReader {
   /// Fills in the notation a file left implicit.
   void _applyDerivedNotation() {
     final contexts = part.contextsPerMeasure();
+    // A file gives a note under an 8va the pitch it sounds at, and it is
+    // where the note is written, an octave lower, that turns its stem.
+    final spans = options.deriveStemDirections
+        ? model.DirectionSpans(part)
+        : null;
     for (var i = 0; i < part.measures.length; i++) {
       final measure = part.measures[i];
       final context = contexts[i];
@@ -1444,6 +1453,7 @@ class _PartReader {
             measure,
             clef: context.clefFor(staff),
             staff: staff,
+            spans: spans,
           );
         }
       }

@@ -207,6 +207,127 @@ void main() {
     expect(written, isNot(contains('line-type="solid"')));
   });
 
+  group('a note that ends one tie and begins the next', () {
+    // Three notes held as one, the middle one carrying a `<tied>` for the
+    // tie it ends and another for the one it begins.
+    String held({required String first, required String second}) =>
+        '''
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Guitar</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>4</divisions>
+        <time><beats>3</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration>
+        <tie type="start"/><voice>1</voice><type>quarter</type>
+        <notations><tied type="start"$first/></notations>
+      </note>
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration>
+        <tie type="stop"/><tie type="start"/><voice>1</voice><type>quarter</type>
+        <notations><tied type="stop"/><tied type="start"$second/></notations>
+      </note>
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration>
+        <tie type="stop"/><voice>1</voice><type>quarter</type>
+        <notations><tied type="stop"/></notations>
+      </note>
+    </measure>
+  </part>
+</score-partwise>
+''';
+
+    List<model.LineStyle> stylesOf(String xml) {
+      final part = read(xml).parts.single;
+      final events = part.measures.single.events;
+      final ties = part.spanners.whereType<model.Tie>().toList()
+        ..sort(
+          (a, b) => events.indexOf(a.start).compareTo(events.indexOf(b.start)),
+        );
+      return [for (final tie in ties) tie.lineStyle];
+    }
+
+    const cases = {
+      'a whole tie and then a dashed one': (
+        first: '',
+        second: ' line-type="dashed"',
+        styles: [model.LineStyle.solid, model.LineStyle.dashed],
+      ),
+      'a dotted tie and then a whole one': (
+        first: ' line-type="dotted"',
+        second: '',
+        styles: [model.LineStyle.dotted, model.LineStyle.solid],
+      ),
+    };
+
+    for (final MapEntry(key: name, value: written) in cases.entries) {
+      test('keeps $name apart when read', () {
+        expect(
+          stylesOf(held(first: written.first, second: written.second)),
+          written.styles,
+        );
+      });
+
+      test('keeps $name apart when written back out', () {
+        final xml = const MusicXmlWriter().write(
+          read(held(first: written.first, second: written.second)),
+        );
+        expect(stylesOf(xml), written.styles);
+        // The line a tie is drawn in is said where the tie starts, and
+        // nowhere else.
+        expect(
+          RegExp('<tied[^>]*type="stop"[^>]*line-type').hasMatch(xml),
+          isFalse,
+        );
+        expect(
+          RegExp('<tied[^>]*line-type[^>]*type="stop"').hasMatch(xml),
+          isFalse,
+        );
+      });
+    }
+  });
+
+  test('a note under an 8va gets its stem from where it is written', () {
+    // A file gives the pitch a note sounds at and may leave its stem to the
+    // reader. Under the line these are written an octave lower, below the
+    // middle of the staff; after it the same two notes are written above.
+    String quarter(String step) =>
+        '<note><pitch><step>$step</step><octave>5</octave></pitch>'
+        '<duration>1</duration><voice>1</voice><type>quarter</type></note>';
+    String octaveShift(String type) =>
+        '''
+<direction placement="above"><direction-type>
+  <octave-shift type="$type" size="8" number="1"/>
+</direction-type></direction>
+''';
+    final measures = read('''
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions>
+        <time><beats>2</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      ${octaveShift('down')}${quarter('G')}${quarter('A')}${octaveShift('stop')}
+    </measure>
+    <measure number="2">${quarter('G')}${quarter('A')}</measure>
+  </part>
+</score-partwise>
+''').parts.single.measures;
+    List<model.StemDirection> stemsOf(model.Measure measure) => [
+      for (final chord in measure.events.whereType<model.Chord>()) chord.stem,
+    ];
+    expect(stemsOf(measures[0]), [
+      model.StemDirection.up,
+      model.StemDirection.up,
+    ]);
+    expect(stemsOf(measures[1]), [
+      model.StemDirection.down,
+      model.StemDirection.down,
+    ]);
+  });
+
   test('the showcase keeps every one of its cases through a file', () {
     /// Everything this file is about, for each note and direction of
     /// [score], in the order it is written.

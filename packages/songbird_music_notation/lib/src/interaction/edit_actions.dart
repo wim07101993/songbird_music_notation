@@ -1,6 +1,5 @@
 import 'dart:ui' show Offset;
 
-import 'package:songbird_music_notation/src/layout/direction_spans.dart';
 import 'package:songbird_music_notation/src/layout/score_layout.dart';
 import 'package:songbird_music_notation/src/widgets/score_controller.dart';
 import 'package:songbird_score/songbird_score.dart';

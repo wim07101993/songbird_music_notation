@@ -1,4 +1,7 @@
-import 'package:songbird_score/songbird_score.dart';
+import 'package:songbird_score/src/model/direction.dart';
+import 'package:songbird_score/src/model/event.dart';
+import 'package:songbird_score/src/model/part.dart';
+import 'package:songbird_score/src/theory/fraction.dart';
 
 /// A stretch of a part that one direction opens and a later one closes: the
 /// reach of an 8va line, or of the bracket written after a barré.
@@ -72,15 +75,19 @@ class DirectionSpans {
     Part part,
   ) {
     // By kind and number, which is how the file tells two lines running at
-    // once apart.
+    // once apart — and by staff as well, because it only has to tell apart
+    // the lines that run at once where they are written. A piano part is
+    // written one staff after the other, so the line over its upper staff is
+    // closed before the one under its lower staff is begun, and both are
+    // number 1. Paired here in the order they sound, those two run together.
     final open =
         <
-          (Type, int),
+          (Type, int, int),
           ({Direction start, DirectionType opening, int measure})
         >{};
 
     void close(
-      (Type, int) key,
+      (Type, int, int) key,
       int measure,
       Fraction position, [
       Direction? stop,
@@ -121,18 +128,22 @@ class DirectionSpans {
 
       for (final (_, direction) in directions) {
         for (final type in direction.types) {
-          final (bool opens, bool closes, (Type, int) key) = switch (type) {
+          final (
+            bool opens,
+            bool closes,
+            (Type, int, int) key,
+          ) = switch (type) {
             OctaveShiftDirection(:final type, :final number) => (
               type == OctaveShiftType.up || type == OctaveShiftType.down,
               type == OctaveShiftType.stop,
-              (OctaveShiftDirection, number),
+              (OctaveShiftDirection, number, direction.staff),
             ),
             BracketDirection(:final type, :final number) => (
               type == BracketType.start,
               type == BracketType.stop,
-              (BracketDirection, number),
+              (BracketDirection, number, direction.staff),
             ),
-            _ => (false, false, (Null, 0)),
+            _ => (false, false, (Null, 0, 0)),
           };
           if (closes) {
             close(key, m, direction.position, direction, type);

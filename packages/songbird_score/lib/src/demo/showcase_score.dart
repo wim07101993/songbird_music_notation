@@ -62,6 +62,7 @@ Score buildShowcaseScore() {
     ..creators.add(const Creator(type: 'composer', name: 'Songbird'));
 
   for (final part in score.parts) {
+    final spans = DirectionSpans(part);
     for (var i = 0; i < part.measures.length; i++) {
       final context = part.contextAtMeasure(i);
       for (var staff = 1; staff <= context.staffCount; staff++) {
@@ -80,6 +81,7 @@ Score buildShowcaseScore() {
           part.measures[i],
           clef: context.clefFor(staff),
           staff: staff,
+          spans: spans,
         );
       }
       AccidentalResolver.applyTo(part.measures[i], context: context);

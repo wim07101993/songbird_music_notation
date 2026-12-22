@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:songbird_music_notation/src/layout/barline_metrics.dart';
 import 'package:songbird_music_notation/src/layout/chord_shape.dart';
 import 'package:songbird_music_notation/src/layout/chord_symbol.dart';
-import 'package:songbird_music_notation/src/layout/direction_spans.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';
@@ -140,6 +139,9 @@ class SpacingEngine {
     // room a moment needs for them is what they add up to and not the widest
     // of them. Kept per staff of a part, since that is how they are laid out.
     final graceWidth = <(int, int, Fraction), double>{};
+    // How far the notes at a moment are drawn to the left of it, per staff of
+    // a part as well: it is where a run of grace notes before them ends.
+    final inkLeft = <(int, int, Fraction), double>{};
     // How far each column reaches left before its finger numbers are counted.
     final withoutFingering = <SpacingColumn, double>{};
     var hasClefChange = false;
@@ -220,6 +222,10 @@ class SpacingEngine {
             withoutFingering[column] ?? 0,
             extents.left - extents.fingering,
           );
+          if (event is Chord) {
+            final key = (partIndex, event.staff, event.position);
+            inkLeft[key] = math.max(inkLeft[key] ?? 0, extents.ink);
+          }
         }
         column.rightExtent = math.max(column.rightExtent, extents.right);
         if (column.shortestDuration.isZero ||
@@ -233,10 +239,13 @@ class SpacingEngine {
     for (final entry in graceWidth.entries) {
       final column = columns[entry.key.$3];
       if (column == null) continue;
-      column.leftExtent = math.max(column.leftExtent, entry.value);
+      // The run ends where the note it leads into begins, which is before
+      // that note's accidental and its finger number and not across them.
+      final reach = entry.value + (inkLeft[entry.key] ?? 0);
+      column.leftExtent = math.max(column.leftExtent, reach);
       withoutFingering[column] = math.max(
         withoutFingering[column] ?? 0,
-        entry.value,
+        reach,
       );
     }
     for (final column in columns.values) {
@@ -469,6 +478,19 @@ class SpacingEngine {
     return false;
   }
 
+  /// How far [chord] is drawn to the left of the place it stands at: a
+  /// notehead across the stem, a parenthesis, its accidentals and finger
+  /// numbers, the wavy line of a spread chord. A run of grace notes before
+  /// the chord ends there.
+  ///
+  /// [spans] are the lines of the chord's part, as for [planMeasure].
+  double inkLeftOf(
+    Chord chord,
+    MusicalContext context,
+    Measure measure,
+    DirectionSpans? spans,
+  ) => _extentsOf(chord, context, measure, spans).ink;
+
   /// Whether [event] asks for room on the page.
   static bool _takesSpace(MusicalEvent event) => switch (event) {
     final Chord chord => chord.takesSpace,
@@ -599,6 +621,9 @@ class SpacingEngine {
         var ink = reach;
         final columns = AccidentalColumns.forChord(chord, clef);
         if (columns.columnCount > 0) {
+          // A column is as wide as the widest accidental in it, and they
+          // stand one after another out from the notes.
+          final columnWidths = List.filled(columns.columnCount, 0.0);
           for (final note in chord.notes) {
             final accidental = note.accidental;
             final column = columns.columnOf[note];
@@ -615,13 +640,16 @@ class SpacingEngine {
                     NotationGlyphs.accidentalParenthesisRight,
                   );
             }
-            ink = math.max(
-              ink,
-              reach + (column + 1) * (width + style.accidentalGap) * scale,
-            );
+            columnWidths[column] = math.max(columnWidths[column], width);
+          }
+          for (final width in columnWidths) {
+            ink += (width + style.accidentalGap) * scale;
           }
         }
         left = math.max(left, ink);
+        // All of it that is drawn, which a syllable hanging out under the
+        // note is not: a grace note may stand over that.
+        var drawn = math.max(reach, ink) + (aside ? headWidth : 0) + spread;
 
         // The finger that stops a note is written before its notehead, and
         // before everything else the note has there. Left out of the
@@ -679,9 +707,10 @@ class SpacingEngine {
               fingering = withFingering - left;
               left = withFingering;
             }
+            drawn = math.max(drawn, withFingering);
           }
         }
-        return _Extents(left, right, fingering: fingering);
+        return _Extents(left, right, fingering: fingering, ink: drawn);
       case final Rest rest:
         final glyph = NotationGlyphs.rest(
           rest.isMeasureRest ? NoteType.whole : rest.rhythm.type,
@@ -706,6 +735,7 @@ class _Extents {
     this.left,
     this.right, {
     this.fingering = 0,
+    this.ink = 0,
   });
 
   final double left;
@@ -713,4 +743,8 @@ class _Extents {
 
   /// How much of [left] is finger numbers.
   final double fingering;
+
+  /// How far the event is drawn to the left, which is [left] less the room
+  /// kept there for something written under or over it.
+  final double ink;
 }

@@ -220,6 +220,47 @@ void main() {
       );
     });
 
+    test('stay at their note in a measure longer than the page', () {
+      // A measure is never broken, so on a page too narrow for it the staff
+      // runs on past the margin. Held to the margin all the same, the words
+      // over a note out there were brought back to the head of the measure.
+      final part = Part(id: 'P1', name: 'Voice');
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(4, 4)
+        ..clefs[1] = Clef.treble;
+      for (var i = 0; i < 16; i++) {
+        measure.add(
+          Chord(
+            position: Fraction(i, 16),
+            rhythm: const RhythmicDuration(NoteType.sixteenth),
+            notes: [Note(pitch: Pitch.parse('C5'))],
+          ),
+        );
+      }
+      const text = 'dolce';
+      measure.add(
+        Direction(
+          position: Fraction(11, 16),
+          placement: Placement.below,
+          types: const [WordsDirection(text)],
+        ),
+      );
+      part.measures.add(measure);
+
+      final built = LayoutEngine(
+        font: font,
+      ).layout(Score(parts: [part]), width: 30);
+      final system = built.systems.single;
+      final margin = built.size.width - const EngravingStyle().pageMargin;
+      final note = system.measures.single.xFor(Fraction(11, 16));
+      expect(system.left + system.width, greaterThan(margin));
+      expect(system.left + note, greaterThan(margin));
+      final words = wordsOf(built, text);
+      expect(words.bounds.left, closeTo(note, 0.01));
+      expect(words.bounds.right, lessThanOrEqualTo(system.width));
+    });
+
     test('are never moved off the left of the page to fit', () {
       const text = 'Da Capo al Segno, e poi la Coda senza replica';
       final built = LayoutEngine(
@@ -407,6 +448,62 @@ void main() {
       greaterThan(heads.map((h) => h.bounds.bottom).reduce(math.max) - 0.1),
     );
     expect(box.left, greaterThan(0));
+  });
+
+  test('a grace note ends before the accidental of the note after it', () {
+    // The run was laid straight before the head of the note it leads into,
+    // which is where that note's accidental stands.
+    final part = Part(id: 'P1', name: 'Piano');
+    final measure = Measure(number: '1');
+    measure.attributes
+      ..time = TimeSignature.simple(2, 4)
+      ..clefs[1] = Clef.treble;
+    measure
+      ..add(
+        Chord(
+          position: Fraction.zero,
+          rhythm: const RhythmicDuration(NoteType.quarter),
+          notes: [Note(pitch: Pitch.parse('A4'))],
+        ),
+      )
+      ..add(
+        Chord(
+          position: Fraction(1, 4),
+          rhythm: const RhythmicDuration(NoteType.eighth),
+          grace: const GraceInfo(),
+          notes: [Note(pitch: Pitch.parse('B4'))],
+        ),
+      )
+      ..add(
+        Chord(
+          position: Fraction(1, 4),
+          rhythm: const RhythmicDuration(NoteType.quarter),
+          notes: [
+            Note(
+              pitch: Pitch.parse('C#5'),
+              accidental: const Accidental(AccidentalType.sharp),
+            ),
+          ],
+        ),
+      );
+    part.measures.add(measure);
+
+    final staff = LayoutEngine(
+      font: font,
+    ).layout(Score(parts: [part]), width: 60).systems.single.staves.single;
+    final sharp = staff.elements.singleWhere(
+      (element) => element.role == ElementRole.accidental,
+    );
+    final heads =
+        staff.elements
+            .where((element) => element.role == ElementRole.notehead)
+            .toList()
+          ..sort((a, b) => a.bounds.left.compareTo(b.bounds.left));
+    expect(heads, hasLength(3));
+    expect((heads[1].owner! as Chord).isGrace, isTrue);
+    expect(heads[1].bounds.right, lessThan(sharp.bounds.left));
+    expect(heads[1].bounds.left, greaterThan(heads[0].bounds.right));
+    expect(sharp.bounds.right, lessThanOrEqualTo(heads[2].bounds.left));
   });
 
   test('a run of grace notes is given room for all of them', () {

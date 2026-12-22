@@ -4,7 +4,6 @@ import 'package:flutter/painting.dart';
 import 'package:songbird_music_notation/src/layout/barline_metrics.dart';
 import 'package:songbird_music_notation/src/layout/chord_shape.dart';
 import 'package:songbird_music_notation/src/layout/chord_symbol.dart';
-import 'package:songbird_music_notation/src/layout/direction_spans.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';
@@ -147,7 +146,9 @@ class StaffContentBuilder {
   /// the beams are drawn: a beamed note's stem is only as long as its beam
   /// turns out to need, and a mark placed clear of the provisional length is
   /// left inside the beam.
-  final List<({Chord chord, _ChordPlacement placement, bool shared})>
+  final List<
+    ({Chord chord, _ChordPlacement placement, bool shared, Measure measure})
+  >
   _pendingMarks = [];
 
   /// Lyrics and directions are held back until the notes are placed.
@@ -285,11 +286,26 @@ class StaffContentBuilder {
       graceTotal[event.position] =
           (graceTotal[event.position] ?? 0) + _graceWidth(event);
     }
+    // Before the note itself is whatever that note has on its left, an
+    // accidental or the finger that stops it, and the run ends before that:
+    // it is the room the measure was given for it.
+    final inkAfterGraces = <Fraction, double>{};
+    for (final event in entry.measure.eventsOnStaff(staffNumber)) {
+      if (event is! Chord || event.isGrace || !event.takesSpace) continue;
+      if (!graceTotal.containsKey(event.position)) continue;
+      inkAfterGraces[event.position] = math.max(
+        inkAfterGraces[event.position] ?? 0,
+        spacing.inkLeftOf(event, entry.context, entry.measure, directionSpans),
+      );
+    }
     final graceCursor = <Fraction, double>{};
     for (final event in entry.measure.eventsOnStaff(staffNumber)) {
       if (event is! Chord || !event.isGrace) continue;
       final used = graceCursor[event.position] ?? 0.0;
-      graceOffsets[event] = used - graceTotal[event.position]!;
+      graceOffsets[event] =
+          used -
+          graceTotal[event.position]! -
+          (inkAfterGraces[event.position] ?? 0);
       graceCursor[event.position] = used + _graceWidth(event);
     }
 
@@ -883,6 +899,7 @@ class StaffContentBuilder {
       chord: chord,
       placement: placement,
       shared: _sharesStaff(entry),
+      measure: entry.measure,
     ));
     _drawLyrics(chord, placement);
   }
@@ -1013,16 +1030,38 @@ class StaffContentBuilder {
   ) {
     final columns = AccidentalColumns.forChord(chord, clef);
     if (columns.columnCount == 0) return;
+    // An accidental in parentheses is the three of them in a row, and takes
+    // the room of all three.
+    const open = NotationGlyphs.accidentalParenthesisLeft;
+    const close = NotationGlyphs.accidentalParenthesisRight;
+    final gap = style.accidentalGap * scale;
+
+    // A column is as wide as the widest accidental in it, and the next one
+    // out starts where it ends. Set back by its own width for each column
+    // nearer the notes, a narrow sharp is written under the parentheses of a
+    // flat that needed twice the room.
+    final columnWidths = List.filled(columns.columnCount, 0.0);
+    for (final entry in columns.columnOf.entries) {
+      final accidental = entry.key.accidental;
+      if (accidental == null || !placements.containsKey(entry.key)) continue;
+      var width = metrics.advanceWidth(
+        NotationGlyphs.accidental(accidental.type),
+      );
+      if (accidental.parentheses) {
+        width += metrics.advanceWidth(open) + metrics.advanceWidth(close);
+      }
+      columnWidths[entry.value] = math.max(
+        columnWidths[entry.value],
+        width * scale,
+      );
+    }
+
     for (final entry in columns.columnOf.entries) {
       final note = entry.key;
       final accidental = note.accidental;
       final placed = placements[note];
       if (accidental == null || placed == null) continue;
       final glyph = NotationGlyphs.accidental(accidental.type);
-      // An accidental in parentheses is the three of them in a row, and takes
-      // the room of all three.
-      const open = NotationGlyphs.accidentalParenthesisLeft;
-      const close = NotationGlyphs.accidentalParenthesisRight;
       final before = accidental.parentheses
           ? metrics.advanceWidth(open) * scale
           : 0.0;
@@ -1031,7 +1070,11 @@ class StaffContentBuilder {
           : 0.0;
       final signWidth = metrics.advanceWidth(glyph) * scale;
       final width = before + signWidth + after;
-      final offset = (entry.value + 1) * (width + style.accidentalGap * scale);
+      // From the notes outwards, each against the right of its column.
+      var offset = gap + width;
+      for (var nearer = 0; nearer < entry.value; nearer++) {
+        offset += columnWidths[nearer] + gap;
+      }
       void sign(SmuflGlyph glyph, double at) => _elements.add(
         GlyphElement(
           glyph: glyph,
@@ -1164,6 +1207,7 @@ class StaffContentBuilder {
         pending.chord,
         pending.placement,
         shared: pending.shared,
+        measure: pending.measure,
       );
     }
   }
@@ -1185,6 +1229,7 @@ class StaffContentBuilder {
     Chord chord,
     _ChordPlacement placement, {
     required bool shared,
+    required Measure measure,
   }) {
     if (placement.tablature) return;
     final printed = [
@@ -1316,7 +1361,11 @@ class StaffContentBuilder {
 
       // Before whatever the note already has on that side: its accidental,
       // a parenthesis, the end of a ledger line, the wavy line of a spread
-      // chord, the number of the note a second below.
+      // chord, the number of the note a second below, and the same of
+      // another voice sounding with it. Only that: what stands further left
+      // belongs to an earlier note, and a number moved past it is read as
+      // that note's. It is the room the measure gives a number that keeps
+      // the two apart.
       var right = head.dx - gap;
       for (var moved = true; moved;) {
         moved = false;
@@ -1327,13 +1376,19 @@ class StaffContentBuilder {
           head.dy + box.height / 2,
         ).inflate(0.05);
         for (final element in _elements) {
+          final owner = element.owner;
           final inTheWay = switch (element.role) {
             ElementRole.notehead ||
             ElementRole.accidental ||
             ElementRole.parenthesis ||
             ElementRole.ledgerLine ||
             ElementRole.arpeggio ||
-            ElementRole.technique => element.bounds.overlaps(room),
+            ElementRole.technique =>
+              element.bounds.overlaps(room) &&
+                  owner is Chord &&
+                  owner.position == chord.position &&
+                  owner.isGrace == chord.isGrace &&
+                  measure.events.contains(owner),
             _ => false,
           };
           if (!inTheWay) continue;
@@ -2094,9 +2149,13 @@ class StaffContentBuilder {
       // and would run off the page, where they are cut short. They are moved
       // back until they end at the margin instead. That is the end of the
       // staff, except on a last system that stops short of it: words there
-      // have the rest of the line to run into and stay where they are.
-      if (left + extent.width > rightMargin) {
-        left = math.max(0, rightMargin - extent.width);
+      // have the rest of the line to run into and stay where they are. And a
+      // measure too long for the page takes its staff past the margin, where
+      // what is written still belongs to the notes out there: brought back
+      // inside, it is read against notes it has nothing to do with.
+      final limit = math.max(rightMargin, systemWidth);
+      if (left + extent.width > limit) {
+        left = math.max(0, limit - extent.width);
       }
       var row = 0;
       while (row < rowRight.length &&

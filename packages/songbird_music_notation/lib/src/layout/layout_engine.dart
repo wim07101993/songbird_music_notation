@@ -2,7 +2,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/painting.dart';
 import 'package:songbird_music_notation/src/layout/barline_metrics.dart';
-import 'package:songbird_music_notation/src/layout/direction_spans.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';

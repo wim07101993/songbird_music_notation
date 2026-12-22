@@ -428,6 +428,17 @@ void main() {
       });
     }
 
+    test('two whole notes are written as two as well', () {
+      // It is the stem each way that says one head is two voices, and a
+      // whole note has none: printed once, the second voice has no note
+      // there to be seen.
+      final upper = voiceOf(1, NoteType.whole);
+      final lower = voiceOf(2, NoteType.whole);
+      final built = layoutOf(upper, lower);
+      expect(headOf(built, lower).overlaps(headOf(built, upper)), isFalse);
+      expect(headOf(built, lower).top, headOf(built, upper).top);
+    });
+
     test('the showcase has a note of both voices of the guitar', () {
       final heads = <String, int>{};
       for (final staff in showcaseStaves()) {

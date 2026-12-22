@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:songbird_music_notation/songbird_music_notation.dart';
+import 'package:songbird_score/songbird_score.dart' show Accidental, Chord;
 import 'package:songbird_smufl/songbird_smufl.dart';
 
 import 'support/showcase.dart';
@@ -161,6 +162,41 @@ void main() {
       lessThanOrEqualTo(head.bounds.left),
     );
   });
+
+  for (final (sharp, flat, which) in [
+    ('', ' parentheses="yes"', 'nearer the notes'),
+    (' parentheses="yes"', '', 'further from them'),
+  ]) {
+    test('an accidental in parentheses keeps clear of the one $which', () {
+      // A second apart, so the two cannot stand one above the other: the
+      // flat of the upper note is next to the notes and the sharp before
+      // it. Each was set back by its own width for every column nearer the
+      // notes, which only works while they are all as wide as each other.
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('C#5', type: 'whole', duration: 16, accidental: '<accidental$sharp>sharp</accidental>')}
+  ${noteXml('Eb5', type: 'whole', duration: 16, chord: true, accidental: '<accidental$flat>flat</accidental>')}
+</measure>
+''');
+      final heads = glyphsOf(staff, ElementRole.notehead);
+      final signs = glyphsOf(staff, ElementRole.accidental);
+      expect(signs, hasLength(4));
+      final outer = signs
+          .where((sign) => (sign.source! as Accidental).type.name == 'sharp')
+          .map((sign) => sign.bounds)
+          .reduce((a, b) => a.expandToInclude(b));
+      final inner = signs
+          .where((sign) => (sign.source! as Accidental).type.name == 'flat')
+          .map((sign) => sign.bounds)
+          .reduce((a, b) => a.expandToInclude(b));
+      // One after the other with the white there is between any two, and
+      // the nearer one just before the notes.
+      expect(outer.right, lessThan(inner.left));
+      expect(inner.left - outer.right, lessThan(0.5));
+      expect(inner.right, lessThan(heads.first.bounds.left));
+      expect(heads.first.bounds.left - inner.right, lessThan(0.5));
+    });
+  }
 
   group('how a guitarist is told to play a note', () {
     String technical(String children) => '<technical>$children</technical>';
@@ -429,6 +465,61 @@ void main() {
       for (final head in glyphsOf(staff, ElementRole.notehead)) {
         for (final number in numbers) {
           expect(number.bounds.overlaps(head.bounds), isFalse);
+        }
+      }
+    });
+
+    // A grace note, which has no length of its own and is drawn before the
+    // note after it.
+    String grace(String step, int octave) =>
+        '<note><grace/>'
+        '<pitch><step>$step</step><octave>$octave</octave></pitch>'
+        '<voice>1</voice><type>16th</type></note>';
+
+    test('is written between its note and the grace notes before it', () {
+      // The run leads into the note, number and all. Laid straight before
+      // the head it stands where the number goes, and the number, moved out
+      // of its way, ended up over the quarter before.
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('A4')}
+  ${grace('B', 4)}${grace('D', 5)}
+  ${noteXml('C5', notations: finger('2'))}
+  ${noteXml('A4', type: 'half', duration: 8)}
+</measure>
+''');
+      final heads = glyphsOf(staff, ElementRole.notehead);
+      expect(heads, hasLength(5));
+      final number = numberOn(staff, heads[3]);
+      expectJustBefore(number, heads[3].bounds.left);
+      expect(number.bounds.left, greaterThan(heads[2].bounds.right));
+      expect(heads[1].bounds.left, greaterThan(heads[0].bounds.right));
+    });
+
+    test('keeps to its own note however close the notes before it are', () {
+      // Sixteenths on one line, every other one with a grace note before it
+      // on that line too, which is level with the number. A number that
+      // moves left of whatever it meets is carried back from one note to
+      // the next, and is read as the finger of a note it does not belong to.
+      final sixteenths = [
+        for (var i = 0; i < 8; i++) ...[
+          noteXml('G4', type: '16th', duration: 1, notations: finger('1')),
+          grace('G', 4),
+          noteXml('G4', type: '16th', duration: 1, notations: finger('2')),
+        ],
+      ].join();
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}$sixteenths</measure>
+''', width: 400);
+      final heads = glyphsOf(staff, ElementRole.notehead);
+      expect(heads, hasLength(24));
+      expect(glyphsOf(staff, ElementRole.technique), hasLength(16));
+      for (var i = 0; i < heads.length; i++) {
+        if ((heads[i].owner! as Chord).isGrace) continue;
+        final number = numberOn(staff, heads[i]);
+        expectJustBefore(number, heads[i].bounds.left);
+        if (i > 0) {
+          expect(number.bounds.left, greaterThan(heads[i - 1].bounds.right));
         }
       }
     });
