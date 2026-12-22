@@ -187,6 +187,19 @@ abstract final class NotationGlyphs {
   };
 
   static const SmuflGlyph augmentationDot = SmuflGlyphs.augmentationDot;
+
+  /// The parentheses round a notehead, which are cut to hug it.
+  static const SmuflGlyph noteheadParenthesisLeft =
+      SmuflGlyphs.noteheadParenthesisLeft;
+  static const SmuflGlyph noteheadParenthesisRight =
+      SmuflGlyphs.noteheadParenthesisRight;
+
+  /// The parentheses round an accidental, which are taller: a flat stands
+  /// well above the notehead it belongs to.
+  static const SmuflGlyph accidentalParenthesisLeft =
+      SmuflGlyphs.accidentalParensLeft;
+  static const SmuflGlyph accidentalParenthesisRight =
+      SmuflGlyphs.accidentalParensRight;
   static const SmuflGlyph commonTime = SmuflGlyphs.timeSigCommon;
   static const SmuflGlyph cutTime = SmuflGlyphs.timeSigCutCommon;
   static const SmuflGlyph repeatDots = SmuflGlyphs.repeatDots;
@@ -210,8 +223,91 @@ abstract final class NotationGlyphs {
     NoteType.thirtySecond => SmuflGlyphs.metNote32ndUp,
     _ => SmuflGlyphs.metNoteQuarterUp,
   };
+
+  /// The dot after the note of a metronome mark whose beat is a dotted value.
+  static const SmuflGlyph metronomeDot = SmuflGlyphs.metAugmentationDot;
   static const SmuflGlyph segno = SmuflGlyphs.segno;
   static const SmuflGlyph coda = SmuflGlyphs.coda;
+
+  /// The figure for the finger that stops a note, or null where the font has
+  /// none for what the source wrote — a thumb sign, two fingers at once —
+  /// and it has to be set as text.
+  static SmuflGlyph? fingering(String finger) => switch (finger) {
+    '0' => SmuflGlyphs.fingering0,
+    '1' => SmuflGlyphs.fingering1,
+    '2' => SmuflGlyphs.fingering2,
+    '3' => SmuflGlyphs.fingering3,
+    '4' => SmuflGlyphs.fingering4,
+    '5' => SmuflGlyphs.fingering5,
+    '6' => SmuflGlyphs.fingering6,
+    '7' => SmuflGlyphs.fingering7,
+    '8' => SmuflGlyphs.fingering8,
+    '9' => SmuflGlyphs.fingering9,
+    _ => null,
+  };
+
+  /// The letter for the finger that plucks a note, or null where the font has
+  /// none for it.
+  static SmuflGlyph? pluck(String finger) => switch (finger) {
+    'p' => SmuflGlyphs.fingeringPLower,
+    'i' => SmuflGlyphs.fingeringILower,
+    'm' => SmuflGlyphs.fingeringMLower,
+    'a' => SmuflGlyphs.fingeringALower,
+    'c' => SmuflGlyphs.fingeringCLower,
+    'e' => SmuflGlyphs.fingeringELower,
+    'o' => SmuflGlyphs.fingeringOLower,
+    't' => SmuflGlyphs.fingeringTLower,
+    'x' => SmuflGlyphs.fingeringXLower,
+    _ => null,
+  };
+
+  /// The number of a string in its circle, or null for a string the font does
+  /// not count as far as.
+  static SmuflGlyph? stringNumber(int string) => switch (string) {
+    0 => SmuflGlyphs.guitarString0,
+    1 => SmuflGlyphs.guitarString1,
+    2 => SmuflGlyphs.guitarString2,
+    3 => SmuflGlyphs.guitarString3,
+    4 => SmuflGlyphs.guitarString4,
+    5 => SmuflGlyphs.guitarString5,
+    6 => SmuflGlyphs.guitarString6,
+    7 => SmuflGlyphs.guitarString7,
+    8 => SmuflGlyphs.guitarString8,
+    9 => SmuflGlyphs.guitarString9,
+    10 => SmuflGlyphs.guitarString10,
+    11 => SmuflGlyphs.guitarString11,
+    12 => SmuflGlyphs.guitarString12,
+    13 => SmuflGlyphs.guitarString13,
+    _ => null,
+  };
+
+  /// The sign that opens an octave line: `8va` over a passage written an
+  /// octave low, `8vb` under one written an octave high, and `15ma`, `15mb`,
+  /// `22ma` and `22mb` for two octaves and three. [size] is the number
+  /// MusicXML gives the line: 8, 15 or 22.
+  static SmuflGlyph octaveSign(int size, {required bool writtenLow}) =>
+      switch (size) {
+        15 =>
+          writtenLow
+              ? SmuflGlyphs.quindicesimaAlta
+              : SmuflGlyphs.quindicesimaBassaMb,
+        22 =>
+          writtenLow
+              ? SmuflGlyphs.ventiduesimaAlta
+              : SmuflGlyphs.ventiduesimaBassaMb,
+        _ => writtenLow ? SmuflGlyphs.ottavaAlta : SmuflGlyphs.ottavaBassaVb,
+      };
+
+  /// The bare figure an octave line is given where it carries on from the
+  /// system before, which says which line it is without announcing it again.
+  static SmuflGlyph octaveFigure(int size) => switch (size) {
+    15 => SmuflGlyphs.quindicesima,
+    22 => SmuflGlyphs.ventiduesima,
+    _ => SmuflGlyphs.ottava,
+  };
+
+  /// The small circle over a note played as a harmonic.
+  static const SmuflGlyph harmonic = SmuflGlyphs.stringsHarmonic;
 
   static SmuflGlyph articulation(
     Articulation articulation, {

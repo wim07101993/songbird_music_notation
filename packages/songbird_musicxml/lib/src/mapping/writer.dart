@@ -462,6 +462,19 @@ class _PartWriter {
           printObject: entry.value.printObject ? null : dom.YesNo.no,
         ),
     ],
+    // Only the multi-measure rest: it is the one measure style the model
+    // interprets, and so the one it can be trusted to hand back unchanged.
+    measureStyle: [
+      for (final style in attributes.measureStyles)
+        if (style.multipleRest != null)
+          dom.MeasureStyle(
+            number: style.staffNumber,
+            multipleRest: dom.MultipleRest(
+              value: style.multipleRest!,
+              useSymbols: style.multipleRestUseSymbols ? dom.YesNo.yes : null,
+            ),
+          ),
+    ],
   );
 
   dom.Time _writeTime(model.TimeSignature time, {required bool printed}) =>
@@ -591,7 +604,15 @@ class _PartWriter {
     items.add(dom.NoteItem(voice: '${chord.voice}'));
     items.add(
       dom.NoteItem(
-        type: dom.NoteType(value: _noteTypeValue(chord.rhythm.type)),
+        type: dom.NoteType(
+          value: _noteTypeValue(chord.rhythm.type),
+          size: switch (chord.size) {
+            model.NoteSize.full => null,
+            model.NoteSize.cue => dom.SymbolSize.cue,
+            model.NoteSize.graceCue => dom.SymbolSize.graceCue,
+            model.NoteSize.large => dom.SymbolSize.large,
+          },
+        ),
       ),
     );
     for (var i = 0; i < chord.rhythm.dots; i++) {
@@ -627,7 +648,10 @@ class _PartWriter {
     if (chord.stem != model.StemDirection.none) {
       items.add(dom.NoteItem(stem: dom.Stem(value: _stemValue(chord.stem))));
     }
-    final notehead = note.notehead;
+    // Parentheses are an attribute of the notehead element, so a note in
+    // parentheses needs one even when its shape is the ordinary one.
+    final notehead =
+        note.notehead ?? (note.parentheses ? model.NoteheadShape.normal : null);
     if (notehead != null) {
       final value = dom.NoteheadValue.parse(notehead.xmlName);
       if (value != null) {
@@ -640,6 +664,7 @@ class _PartWriter {
                 false => dom.YesNo.no,
                 null => null,
               },
+              parentheses: note.parentheses ? dom.YesNo.yes : null,
             ),
           ),
         );
@@ -661,8 +686,8 @@ class _PartWriter {
         items.add(dom.NoteItem(lyric: _writeLyric(lyric)));
       }
     } else {
-      final tied = _writeTiedOnly(chord, note);
-      if (tied != null) items.add(dom.NoteItem(notations: tied));
+      final own = _writeOwnNotations(chord, note);
+      if (own != null) items.add(dom.NoteItem(notations: own));
     }
 
     return dom.Note(
@@ -725,6 +750,7 @@ class _PartWriter {
                 model.Placement.below => dom.AboveBelow.below,
                 null => null,
               },
+              lineType: _lineType(tie?.lineStyle),
             ),
           ),
         );
@@ -750,6 +776,7 @@ class _PartWriter {
                 model.LineOrientation.under => dom.OverUnder.under,
                 model.LineOrientation.auto => null,
               },
+              lineType: _lineType(spanner.lineStyle),
             ),
           ),
         );
@@ -791,24 +818,9 @@ class _PartWriter {
       }
     }
 
-    // The string and fret a note is played at, which is what a tablature staff
-    // is written from and the only technique this writes: the rest live on the
-    // chord and would be repeated once per notehead.
-    if (note.string != null || note.fret != null) {
-      items.add(
-        dom.NotationsItem(
-          technical: dom.Technical(
-            items: [
-              if (note.string != null)
-                dom.TechnicalItem(
-                  string: dom.StringElement(value: note.string!),
-                ),
-              if (note.fret != null)
-                dom.TechnicalItem(fret: dom.Fret(value: note.fret!)),
-            ],
-          ),
-        ),
-      );
+    final technical = _writeTechnical(note);
+    if (technical != null) {
+      items.add(dom.NotationsItem(technical: technical));
     }
 
     if (chord.articulations.isNotEmpty) {
@@ -867,14 +879,52 @@ class _PartWriter {
   }
 
   /// The `<notations>` of a chord note other than the first, which carries
-  /// nothing but its own tie.
-  dom.Notations? _writeTiedOnly(model.Chord chord, model.Note note) {
-    if (!note.tied) return null;
+  /// only what is its own: its tie, and how it is fingered.
+  dom.Notations? _writeOwnNotations(model.Chord chord, model.Note note) {
+    final tie = _startsAt[chord]
+        ?.whereType<model.Tie>()
+        .where((tie) => identical(chord.notes[tie.startNoteIndex], note))
+        .firstOrNull;
+    final technical = _writeTechnical(note);
     final items = [
-      for (final type in _tiedTypes(note.tie))
-        dom.NotationsItem(tied: dom.Tied(type: type)),
+      if (note.tied)
+        for (final type in _tiedTypes(note.tie))
+          dom.NotationsItem(
+            tied: dom.Tied(type: type, lineType: _lineType(tie?.lineStyle)),
+          ),
+      if (technical != null) dom.NotationsItem(technical: technical),
     ];
     return items.isEmpty ? null : dom.Notations(items: items);
+  }
+
+  /// How one note is played: the string and fret a tablature staff is written
+  /// from, the fingers, and whether it is a harmonic.
+  ///
+  /// The only techniques this writes. The rest live on the chord, without the
+  /// values a file gives them, and would be repeated once per notehead.
+  dom.Technical? _writeTechnical(model.Note note) {
+    final items = [
+      if (note.harmonic != null)
+        dom.TechnicalItem(
+          harmonic: dom.Harmonic(
+            natural: note.harmonic == model.Harmonic.natural
+                ? dom.Empty()
+                : null,
+            artificial: note.harmonic == model.Harmonic.artificial
+                ? dom.Empty()
+                : null,
+          ),
+        ),
+      if (note.fingering != null)
+        dom.TechnicalItem(fingering: dom.Fingering(value: note.fingering!)),
+      if (note.pluck != null)
+        dom.TechnicalItem(pluck: dom.PlacementText(value: note.pluck!)),
+      if (note.string != null)
+        dom.TechnicalItem(string: dom.StringElement(value: note.string!)),
+      if (note.fret != null)
+        dom.TechnicalItem(fret: dom.Fret(value: note.fret!)),
+    ];
+    return items.isEmpty ? null : dom.Technical(items: items);
   }
 
   dom.Lyric _writeLyric(model.Lyric lyric) => dom.Lyric(
@@ -1039,6 +1089,26 @@ class _PartWriter {
         return dom.DirectionTypeItem(segno: dom.Segno());
       case model.CodaDirection():
         return dom.DirectionTypeItem(coda: dom.Coda());
+      case final model.BracketDirection bracket:
+        return dom.DirectionTypeItem(
+          bracket: dom.Bracket(
+            type: switch (bracket.type) {
+              model.BracketType.start => dom.StartStopContinue.start,
+              model.BracketType.stop => dom.StartStopContinue.stop,
+              model.BracketType.bracketContinue =>
+                dom.StartStopContinue.continueValue,
+            },
+            number: bracket.number,
+            lineEnd: switch (bracket.lineEnd) {
+              model.LineEnd.up => dom.LineEnd.up,
+              model.LineEnd.down => dom.LineEnd.down,
+              model.LineEnd.both => dom.LineEnd.both,
+              model.LineEnd.arrow => dom.LineEnd.arrow,
+              model.LineEnd.none => dom.LineEnd.none,
+            },
+            lineType: _lineType(bracket.lineStyle),
+          ),
+        );
       case model.UnknownDirection():
         return null;
     }
@@ -1069,6 +1139,14 @@ class _PartWriter {
 
   static String _number(double value) =>
       value == value.roundToDouble() ? '${value.toInt()}' : '$value';
+
+  /// The `line-type` of a slur, a tie or a bracket; left unsaid for a solid
+  /// one, which is what a reader assumes.
+  static dom.LineType? _lineType(model.LineStyle? style) => switch (style) {
+    model.LineStyle.dashed => dom.LineType.dashed,
+    model.LineStyle.dotted => dom.LineType.dotted,
+    model.LineStyle.solid || null => null,
+  };
 
   /// The `<tied>` types drawn for a tie state. Separate from [_tieTypes]
   /// because `<tie>` records the sound and `<tied>` the drawn curve, and the

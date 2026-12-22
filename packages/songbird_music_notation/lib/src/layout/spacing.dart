@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:songbird_music_notation/src/layout/barline_metrics.dart';
 import 'package:songbird_music_notation/src/layout/chord_shape.dart';
+import 'package:songbird_music_notation/src/layout/chord_symbol.dart';
+import 'package:songbird_music_notation/src/layout/direction_spans.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';
@@ -116,11 +118,17 @@ class SpacingEngine {
   final NotationMetrics metrics;
 
   /// Plans measure [index] across every part of [score].
+  ///
+  /// [directionSpans] holds the 8va lines of each part, in the order of the
+  /// parts. A note under one is written an octave from where its clef alone
+  /// would put it, which can turn its stem and its flag the other way; left
+  /// out, such notes are given the room they would need without the line.
   MeasureSpacing planMeasure(
     Score score,
     int index,
-    List<MusicalContext> contexts,
-  ) {
+    List<MusicalContext> contexts, {
+    List<DirectionSpans>? directionSpans,
+  }) {
     final columns = <Fraction, SpacingColumn>{};
     // Grace notes are laid backwards from the beat one after another, so the
     // room a moment needs for them is what they add up to and not the widest
@@ -189,7 +197,12 @@ class SpacingEngine {
           event.position,
           () => SpacingColumn(event.position),
         );
-        final extents = _extentsOf(event, context, measure);
+        final extents = _extentsOf(
+          event,
+          context,
+          measure,
+          directionSpans?[partIndex],
+        );
         if (event is Chord && event.isGrace) {
           final key = (partIndex, event.staff, event.position);
           graceWidth[key] = (graceWidth[key] ?? 0) + extents.left;
@@ -259,6 +272,65 @@ class SpacingEngine {
       x += column.advance;
     }
 
+    // A chord symbol is written from the note it stands over, and takes the
+    // room its letters take whatever the note is worth: `Cmaj9` over a
+    // quarter is wider than the quarter. Spaced for the notes alone, a
+    // measure that changes chord on every beat prints its symbols one across
+    // the other. So the notes between two symbols are moved apart until the
+    // first symbol ends before the second begins.
+    for (final part in score.parts) {
+      if (index >= part.measures.length) continue;
+      final harmonies =
+          part.measures[index].events.whereType<Harmony>().toList()
+            ..sort((a, b) => a.position.compareTo(b.position));
+      if (harmonies.isEmpty) continue;
+
+      // The column each symbol is drawn from: the one at its own moment, or
+      // failing that the last one before it, which is where a slot puts a
+      // moment nothing was written at.
+      final columnOf = [
+        for (final harmony in harmonies)
+          math.max(
+            0,
+            ordered.lastIndexWhere(
+              (column) => column.position <= harmony.position,
+            ),
+          ),
+      ];
+      final needed = [
+        for (final harmony in harmonies)
+          WrittenChordSymbol.of(harmony, style: style, metrics: metrics).width +
+              _chordSymbolGap,
+      ];
+
+      for (var i = 0; i + 1 < harmonies.length; i++) {
+        final from = columnOf[i];
+        final to = columnOf[i + 1];
+        // Two symbols over one note have no notes between them to move.
+        if (to <= from) continue;
+        final room = ordered[to].x - ordered[from].x;
+        if (room >= needed[i] || room <= 0) continue;
+        final widen = needed[i] / room;
+        for (var c = from; c < to; c++) {
+          ordered[c].advance *= widen;
+        }
+        for (var c = 1; c < ordered.length; c++) {
+          ordered[c].x = ordered[c - 1].x + ordered[c - 1].advance;
+        }
+      }
+
+      // The last symbol of the measure has nothing after it to move, so the
+      // measure itself is made long enough to hold it: the next measure opens
+      // with a symbol of its own more often than not, and at the end of a
+      // system there is only the edge of the page.
+      final lastColumn = ordered[columnOf.last];
+      final room =
+          ordered.last.x - lastColumn.x + ordered.last.rightExtent + trailing;
+      if (room < needed.last) {
+        ordered.last.rightExtent += needed.last - room;
+      }
+    }
+
     // The first thing in the measure may reach left of the note it belongs to
     // — an accidental does, and a microtone's is wider than a sharp — and that
     // has to be room the measure asked for. Left out, the accidental was drawn
@@ -280,6 +352,10 @@ class SpacingEngine {
       hasTimeChange: hasTimeChange,
     );
   }
+
+  /// The white kept between one chord symbol and the next, so that two of
+  /// them read as two.
+  static const double _chordSymbolGap = 0.8;
 
   /// The ideal space for a note lasting [duration], in staff spaces.
   double durationSpace(Fraction duration) {
@@ -311,9 +387,9 @@ class SpacingEngine {
 
   /// How far to the right of a chord's origin its flag reaches, or zero for a
   /// chord that carries no flag.
-  double _flagExtent(Chord chord, MusicalContext context) {
+  double _flagExtent(Chord chord, Clef clef) {
     if (chord.isBeamed || chord.rhythm.type.flagCount == 0) return 0;
-    final stemUp = _stemsUp(chord, context.clefFor(chord.staff));
+    final stemUp = _stemsUp(chord, clef);
     final flag = NotationGlyphs.flag(chord.rhythm.type, stemUp: stemUp);
     if (flag == null) return 0;
     final notehead = NotationGlyphs.notehead(chord.rhythm.type);
@@ -345,8 +421,12 @@ class SpacingEngine {
 
   /// How far an event reaches to either side of its column.
   /// Whether [chord] moves aside for another voice sounding with it.
-  bool _stepsAside(Chord chord, Measure measure, MusicalContext context) {
-    final clef = context.clefFor(chord.staff);
+  bool _stepsAside(
+    Chord chord,
+    Measure measure,
+    MusicalContext context,
+    Clef clef,
+  ) {
     final lines = context.detailsFor(chord.staff).staffLines;
     for (final event in measure.eventsOnStaff(chord.staff)) {
       if (event is! Chord || identical(event, chord)) continue;
@@ -372,9 +452,19 @@ class SpacingEngine {
     MusicalEvent event,
     MusicalContext context,
     Measure measure,
+    DirectionSpans? spans,
   ) {
     switch (event) {
       case final Chord chord:
+        // Under an 8va the notes are written an octave lower than the clef
+        // at the head of the staff would put them, and it is where they are
+        // written that turns a stem up or down.
+        final staffClef = context.clefFor(chord.staff);
+        final clef = staffClef.copyWith(
+          octaveChange:
+              staffClef.octaveChange +
+              (spans?.octavesWrittenBelowSounding(chord) ?? 0),
+        );
         final glyph = NotationGlyphs.notehead(
           chord.rhythm.type,
           shape: chord.notes.first.notehead,
@@ -382,7 +472,7 @@ class SpacingEngine {
         );
         final scale = chord.isGrace
             ? style.graceNoteScale
-            : chord.cue
+            : chord.isCueSized
             ? style.cueNoteScale
             : 1.0;
         // A grace note is drawn before the beat rather than on it, so the
@@ -409,7 +499,7 @@ class SpacingEngine {
         // A flag hangs off the side of the stem and reaches further than the
         // notehead does. Leaving it out is what lets an eighth note's flag
         // fall across the barline after it.
-        right = math.max(right, _flagExtent(chord, context) * scale);
+        right = math.max(right, _flagExtent(chord, clef) * scale);
 
         var left = 0.0;
 
@@ -439,19 +529,32 @@ class SpacingEngine {
         // head of a system that is the clef.
         final shape = ChordShape.of(
           chord,
-          context.clefFor(chord.staff),
+          clef,
           lineCount: context.detailsFor(chord.staff).staffLines,
         );
         final headWidth = metrics.advanceWidth(glyph) * scale;
         // A second drawn across the stem puts a notehead a whole head left of
         // where the chord stands, and the accidentals go left of that again.
-        final reach = shape.reachesLeft ? headWidth : 0.0;
-        left = math.max(left, reach);
+        var reach = shape.reachesLeft ? headWidth : 0.0;
         if (shape.reachesRight) right = math.max(right, headWidth * 2);
+
+        // A notehead in parentheses is wider by one on each side, and the
+        // accidentals and the dots stand outside them.
+        if (chord.notes.any((note) => note.parentheses && note.printObject)) {
+          reach +=
+              ChordShape.parenthesisGap * scale +
+              metrics.glyphSize(NotationGlyphs.noteheadParenthesisLeft).width *
+                  scale;
+          right +=
+              ChordShape.parenthesisGap * scale +
+              metrics.glyphSize(NotationGlyphs.noteheadParenthesisRight).width *
+                  scale;
+        }
+        left = math.max(left, reach);
 
         // And a voice that steps out of another's way needs the room it steps
         // into, or it is drawn back over the note before it.
-        if (_stepsAside(chord, measure, context)) left += headWidth;
+        if (_stepsAside(chord, measure, context, clef)) left += headWidth;
 
         // A chord to be spread carries a wavy line down its left side.
         if (chord.arpeggiate || chord.nonArpeggiate) {
@@ -462,18 +565,24 @@ class SpacingEngine {
                   : metrics.glyphSize(NotationGlyphs.arpeggiate).width);
         }
 
-        final columns = AccidentalColumns.forChord(
-          chord,
-          context.clefFor(chord.staff),
-        );
+        final columns = AccidentalColumns.forChord(chord, clef);
         if (columns.columnCount > 0) {
           for (final note in chord.notes) {
             final accidental = note.accidental;
             final column = columns.columnOf[note];
             if (accidental == null || column == null) continue;
-            final width = metrics.advanceWidth(
+            var width = metrics.advanceWidth(
               NotationGlyphs.accidental(accidental.type),
             );
+            if (accidental.parentheses) {
+              width +=
+                  metrics.advanceWidth(
+                    NotationGlyphs.accidentalParenthesisLeft,
+                  ) +
+                  metrics.advanceWidth(
+                    NotationGlyphs.accidentalParenthesisRight,
+                  );
+            }
             left = math.max(
               left,
               reach + (column + 1) * (width + style.accidentalGap) * scale,

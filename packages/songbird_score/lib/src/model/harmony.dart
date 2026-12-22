@@ -129,9 +129,9 @@ class Harmony extends MusicalEvent {
 
   /// Reads a chord symbol the way it is typed on a chart.
   ///
-  /// `C`, `F#m7`, `Bb`, `Am`, `Cmaj7/E`, `G/B`. Returns `null` for anything
-  /// that does not start with a note letter, which is how a text field tells
-  /// a typo from a chord.
+  /// `C`, `F#m7`, `Bb`, `Am`, `Cmaj7/E`, `G/B`, and `N.C.` for no chord at
+  /// all. Returns `null` for anything else that does not start with a note
+  /// letter, which is how a text field tells a typo from a chord.
   ///
   /// A quality this library does not know is kept verbatim in [text] and the
   /// symbol prints exactly as typed, so an unusual chart is not flattened into
@@ -144,6 +144,20 @@ class Harmony extends MusicalEvent {
   }) {
     final text = source.trim();
     if (text.isEmpty) return null;
+
+    // "No chord" is the one symbol that does not start with a note letter.
+    // It still carries a root, because a chord symbol always does, and the
+    // root is never printed.
+    if (_noChord.hasMatch(text)) {
+      return Harmony(
+        position: position,
+        root: const Pitch(Step.c, 4),
+        kind: ChordKind.none,
+        text: text,
+        voice: voice,
+        staff: staff,
+      );
+    }
 
     // The bass comes after the last slash, so that a quality containing one
     // would still leave the bass findable.
@@ -170,6 +184,13 @@ class Harmony extends MusicalEvent {
       staff: staff,
     );
   }
+
+  /// `N.C.` as people type it: with or without the full stops, in either
+  /// case.
+  static final RegExp _noChord = RegExp(
+    r'^n\.? ?c\.?$',
+    caseSensitive: false,
+  );
 
   /// Reads a note letter and its accidentals off the front of [source].
   ///
@@ -227,6 +248,11 @@ class Harmony extends MusicalEvent {
   /// The whole symbol as it is printed and as [parseSymbol] would read it
   /// back: root, quality, and a bass note after a slash.
   String get symbol {
+    // "No chord" has no root to print, whatever stands in for one.
+    if (kind == ChordKind.none) {
+      final written = text;
+      return written == null || written.isEmpty ? 'N.C.' : written;
+    }
     final buffer = StringBuffer()
       ..write(root.step.name)
       ..write(_alterationText(root.alter))

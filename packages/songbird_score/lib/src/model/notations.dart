@@ -4,6 +4,23 @@ enum Placement { above, below }
 /// Which way a stem points.
 enum StemDirection { up, down, none, double }
 
+/// How the line of a slur, a tie or a bracket is drawn.
+///
+/// A broken line says the mark is optional or editorial: a slur that only
+/// applies to the second verse, a tie the editor added.
+enum LineStyle { solid, dashed, dotted }
+
+/// The size a note is printed at.
+///
+/// Separate from being a cue: a cue is another instrument's line, shown small
+/// and not played, while a note can be printed small and still be played —
+/// an optional note, an alternative for a second verse.
+enum NoteSize { full, cue, graceCue, large }
+
+/// Whether a harmonic is played on an open string or a stopped one, where
+/// the source says.
+enum Harmonic { natural, artificial, unspecified }
+
 /// The accidental symbols MusicXML can print, including the microtonal and
 /// historical ones.
 enum AccidentalType {

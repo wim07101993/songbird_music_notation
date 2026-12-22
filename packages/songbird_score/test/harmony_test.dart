@@ -69,6 +69,30 @@ void main() {
       expect(parse('C/H'), isNull);
     });
 
+    test('"N.C." is the chord that is no chord', () {
+      // What a chart writes where the band stops: the one symbol that does
+      // not begin with a note letter.
+      for (final text in ['N.C.', 'NC', 'n.c.', 'N. C.', 'N.C']) {
+        final harmony = parse(text)!;
+        expect(harmony.kind, ChordKind.none, reason: text);
+        expect(harmony.symbol, text, reason: 'kept as it was typed');
+      }
+      // Near enough to be a typo is still a typo.
+      expect(parse('N'), isNull);
+      expect(parse('NCC'), isNull);
+    });
+
+    test('a chord of no kind is never printed as its root', () {
+      // A file has to give such a chord a root. Printed, it is a C major
+      // chord where the music says there is none.
+      final harmony = Harmony(
+        position: Fraction.zero,
+        root: const Pitch(Step.c, 4),
+        kind: ChordKind.none,
+      );
+      expect(harmony.symbol, 'N.C.');
+    });
+
     test('a symbol survives being written out and read back', () {
       for (final text in ['C', 'F#m7', 'Bbmaj7', 'G/B', 'Am7b5', 'C7alt']) {
         final first = parse(text)!;

@@ -36,7 +36,18 @@ enum DynamicMark {
 enum WedgeType { crescendo, diminuendo, stop, wedgeContinue }
 
 /// The kind of bracketed octave transposition line.
+///
+/// Named for which way the notes are moved on the page, as MusicXML names it:
+/// [down] writes them lower than they sound, which is an 8va over the staff,
+/// and [up] writes them higher, which is an 8vb under it.
 enum OctaveShiftType { up, down, stop, octaveContinue }
+
+/// Whether a bracket begins here, ends here, or carries on.
+enum BracketType { start, stop, bracketContinue }
+
+/// What the end of a bracket looks like: a hook towards or away from the
+/// staff, both, an arrowhead, or nothing at all.
+enum LineEnd { up, down, both, arrow, none }
 
 enum PedalType {
   start,
@@ -146,6 +157,34 @@ class OctaveShiftDirection extends DirectionType {
   };
 }
 
+/// One end of a line drawn along the staff, with or without a hook at that
+/// end.
+///
+/// What a guitar part writes after `C III` to say how long the barré is held,
+/// and what a piano part writes over a passage for one hand. The line runs
+/// from the direction carrying the start to the one carrying the stop with
+/// the same [number].
+class BracketDirection extends DirectionType {
+  const BracketDirection(
+    this.type, {
+    this.number = 1,
+    this.lineEnd = LineEnd.none,
+    this.lineStyle = LineStyle.solid,
+  });
+
+  final BracketType type;
+
+  /// Distinguishes overlapping brackets in the same part.
+  final int number;
+
+  /// The hook at this end of the line.
+  final LineEnd lineEnd;
+
+  /// Whether the line is drawn whole or broken. Said at the start; the stop
+  /// only closes the line.
+  final LineStyle lineStyle;
+}
+
 /// A piano pedal marking.
 class PedalDirection extends DirectionType {
   const PedalDirection(
@@ -210,6 +249,10 @@ class Direction extends MusicalEvent {
                        RehearsalDirection() ||
                        SegnoDirection() ||
                        CodaDirection() => true,
+                       // An 8va is written over the notes it lifts, and an
+                       // 8vb under the ones it lowers.
+                       OctaveShiftDirection(:final type) =>
+                         type == OctaveShiftType.down,
                        _ => false,
                      },
                    )
@@ -222,9 +265,9 @@ class Direction extends MusicalEvent {
   /// The side of the staff the direction is printed on.
   ///
   /// Left unsaid, a tempo marking (a metronome mark, or words such as
-  /// "Allegro" that carry a playback tempo), a rehearsal mark, a segno or a
-  /// coda goes above the staff, where engravers put them; everything else
-  /// goes below.
+  /// "Allegro" that carry a playback tempo), a rehearsal mark, a segno, a
+  /// coda or the start of an 8va line goes above the staff, where engravers
+  /// put them; everything else goes below.
   Placement placement;
 
   /// Playback information carried alongside, chiefly a tempo change.

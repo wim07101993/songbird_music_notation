@@ -112,6 +112,14 @@ List<String> _collisionsIn(Score score, SmuflFont font, double width) {
         if (a.role == ElementRole.ending && b.role == ElementRole.ending) {
           continue;
         }
+        // Two voices on one dotted note share its notehead, and its dot with
+        // it: each draws the dot, on exactly the same spot, and a reader
+        // sees one.
+        if (a.role == ElementRole.augmentationDot &&
+            b.role == ElementRole.augmentationDot &&
+            (boundsA.topLeft - boundsB.topLeft).distance < 0.01) {
+          continue;
+        }
         if (boundsA.deflate(0.05).overlaps(boundsB.deflate(0.05))) {
           problems.add(
             '${a.role.name} ${_describe(a)} overlaps '
@@ -139,9 +147,13 @@ bool _carriesItsOwnMeaning(ElementRole role) => switch (role) {
   ElementRole.text ||
   ElementRole.accidental ||
   ElementRole.notehead ||
+  ElementRole.parenthesis ||
   ElementRole.rest ||
   ElementRole.articulation ||
+  ElementRole.technique ||
   ElementRole.ornament ||
+  ElementRole.octaveLine ||
+  ElementRole.directionLine ||
   ElementRole.fermata ||
   ElementRole.augmentationDot ||
   ElementRole.flag ||

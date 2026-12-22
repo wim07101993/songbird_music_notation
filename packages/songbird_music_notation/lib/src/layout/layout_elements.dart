@@ -17,10 +17,18 @@ enum ElementRole {
   flag,
   beam,
   accidental,
+
+  /// A parenthesis round a notehead.
+  parenthesis,
   augmentationDot,
   rest,
   articulation,
   ornament,
+
+  /// A mark that says how a note is played rather than how it sounds: the
+  /// finger that stops it, the finger that plucks it, the string it is on,
+  /// the circle of a harmonic.
+  technique,
   fermata,
   tie,
   slur,
@@ -31,6 +39,14 @@ enum ElementRole {
   chordSymbol,
   dynamics,
   wedge,
+
+  /// The 8va or 8vb over or under a passage, and the line that says how far
+  /// it reaches.
+  octaveLine,
+
+  /// A line drawn along the staff from one direction to another, such as the
+  /// one that says how long a barré is held.
+  directionLine,
   text,
   bracket,
   partName,
@@ -234,6 +250,7 @@ class CurveElement extends LayoutElement {
     required this.control2,
     required this.thickness,
     required this.endThickness,
+    this.lineStyle = LineStyle.solid,
     required super.role,
     super.color,
     super.source,
@@ -250,6 +267,9 @@ class CurveElement extends LayoutElement {
 
   /// Thickness where it meets the notes.
   final double endThickness;
+
+  /// Whether the curve is drawn whole, or broken into dashes or dots.
+  final LineStyle lineStyle;
 
   @override
   Rect get bounds => Rect.fromPoints(

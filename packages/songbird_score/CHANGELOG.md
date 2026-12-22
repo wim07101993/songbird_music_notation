@@ -1,3 +1,22 @@
+## Unreleased
+
+- `Note` carries `fingering`, `pluck`, `harmonic` and `parentheses`, and
+  `Note.copy` keeps them along with `string`, `fret`, `printObject` and
+  `printSpacing`. `Rest.copy` keeps `printObject` and `printSpacing`.
+- `Chord.size` records the size a note's type is printed at, and
+  `Chord.isCueSized` says whether it is drawn small for either reason a file
+  can give.
+- `Slur.lineStyle` and `Tie.lineStyle` say whether a curve is solid, dashed
+  or dotted.
+- `BracketDirection` is the start or stop of a line drawn along the staff,
+  such as the one after a barré.
+- A `Direction` created without a placement goes above the staff when it
+  opens an 8va.
+- `Harmony.parseSymbol` reads "N.C.", and a chord of kind `none` prints as
+  "N.C." rather than as its root.
+- The showcase score has a guitar part and a second section, in six-eight,
+  with a case for each of the above.
+
 ## 0.1.2
 
 - A `Direction` created without a placement now goes above the staff when it

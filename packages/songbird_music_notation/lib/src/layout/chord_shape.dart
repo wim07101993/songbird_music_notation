@@ -34,6 +34,9 @@ class ChordShape {
     );
   }
 
+  /// The white between a notehead and a parenthesis round it.
+  static const double parenthesisGap = 0.1;
+
   /// The chord's noteheads, low to high.
   final List<Note> notes;
 
@@ -54,12 +57,20 @@ class ChordShape {
   /// Whether [chord] moves aside for [other], sounding at the same moment in
   /// another voice of the same staff.
   ///
-  /// Two voices whose notes are a second apart — or the same note twice —
-  /// cannot be written one on top of the other. One of them steps to the left:
-  /// the voice with its stems down, since the up-stem voice's noteheads belong
-  /// against its stems on the right, and between two voices bowed the same way
-  /// the lower one. It is the same question for spacing as for drawing, and
-  /// both have to answer it alike or the note steps into the measure before.
+  /// Two voices whose notes are a second apart cannot be written one on top of
+  /// the other. One of them steps to the left: the voice with its stems down,
+  /// since the up-stem voice's noteheads belong against its stems on the
+  /// right, and between two voices bowed the same way the lower one. It is the
+  /// same question for spacing as for drawing, and both have to answer it
+  /// alike or the note steps into the measure before.
+  ///
+  /// The same note twice is different. Where the two voices would print the
+  /// very same notehead, they print it once and each hangs its own stem from
+  /// it, one up and one down: that is how a melody note that is also the top
+  /// of the accompaniment is written, and two heads side by side there read
+  /// as a second that is not in the music. Only a unison whose heads differ —
+  /// a half note against a quarter, a dotted note against a plain one — still
+  /// has to be written as two.
   static bool stepsAsideFrom(
     Chord chord,
     Chord other,
@@ -70,16 +81,44 @@ class ChordShape {
     final theirs = _positionsOf(other, clef);
     if (mine.isEmpty || theirs.isEmpty) return false;
 
-    var touching = false;
-    for (final a in mine) {
-      for (final b in theirs) {
-        if ((a - b).abs() <= 1) touching = true;
-      }
-    }
-    if (!touching) return false;
-
     final myStem = _directionOf(chord, clef, lineCount) == StemDirection.up;
     final theirStem = _directionOf(other, clef, lineCount) == StemDirection.up;
+
+    // Whether the two chords draw their heads alike and hang them from
+    // opposite sides, so that a note they have in common can be one head.
+    final type = chord.rhythm.type;
+    final otherType = other.rhythm.type;
+    final alike =
+        (type.isFilledNotehead
+            ? otherType.isFilledNotehead
+            : type == otherType) &&
+        chord.rhythm.dots == other.rhythm.dots &&
+        chord.isCueSized == other.isCueSized &&
+        (myStem != theirStem || !type.hasStem);
+
+    var touching = false;
+    var apart = false;
+    for (final a in chord.notes) {
+      final pitch = a.displayPitch;
+      if (pitch == null || !a.printObject) continue;
+      for (final b in other.notes) {
+        final otherPitch = b.displayPitch;
+        if (otherPitch == null || !b.printObject) continue;
+        final distance =
+            (clef.staffPositionOf(pitch) - clef.staffPositionOf(otherPitch))
+                .abs();
+        if (distance > 1) continue;
+        touching = true;
+        final shared =
+            alike &&
+            pitch == otherPitch &&
+            a.notehead == b.notehead &&
+            a.filledNotehead == b.filledNotehead;
+        if (!shared) apart = true;
+      }
+    }
+    if (!touching || !apart) return false;
+
     if (myStem != theirStem) return !myStem;
 
     final myLowest = mine.reduce(math.min);

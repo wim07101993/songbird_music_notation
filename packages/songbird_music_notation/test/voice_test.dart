@@ -308,4 +308,139 @@ void main() {
     // And the room it steps into was reserved: it stays inside its measure.
     expect(low.left, greaterThan(built.systems.single.measures.single.left));
   });
+
+  group('the same note in two voices', () {
+    /// A measure holding [upper] and [lower] on the first beat and a quarter
+    /// rest's worth of nothing else, engraved.
+    ScoreLayout layoutOf(Chord upper, Chord lower) {
+      final part = Part(id: 'P1', name: 'Guitar');
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(4, 4)
+        ..clefs[1] = Clef.treble;
+      measure
+        ..add(upper)
+        ..add(lower);
+      part.measures.add(measure);
+      return LayoutEngine(font: font).layout(Score(parts: [part]), width: 60);
+    }
+
+    Chord voiceOf(
+      int voice,
+      NoteType type, {
+      int dots = 0,
+      String pitch = 'A4',
+    }) => Chord(
+      position: Fraction.zero,
+      rhythm: RhythmicDuration(type, dots: dots),
+      voice: voice,
+      stem: voice == 1 ? StemDirection.up : StemDirection.down,
+      notes: [Note(pitch: Pitch.parse(pitch))],
+    );
+
+    Rect headOf(ScoreLayout built, Chord chord) => built
+        .systems
+        .single
+        .staves
+        .single
+        .elements
+        .firstWhere(
+          (element) =>
+              element.role == ElementRole.notehead &&
+              identical(element.owner, chord),
+        )
+        .bounds;
+
+    test('is one notehead with a stem each way', () {
+      // A melody note that is also the top of the accompaniment. Written as
+      // two heads side by side it reads as a second that is not in the music.
+      final upper = voiceOf(1, NoteType.quarter);
+      final lower = voiceOf(2, NoteType.quarter);
+      final built = layoutOf(upper, lower);
+      final head = headOf(built, upper);
+      expect(headOf(built, lower), head);
+
+      final stems = built.systems.single.staves.single.elements
+          .whereType<LineElement>()
+          .where((element) => element.role == ElementRole.stem)
+          .toList();
+      expect(stems, hasLength(2));
+      final up = stems.firstWhere((stem) => identical(stem.owner, upper));
+      final down = stems.firstWhere((stem) => identical(stem.owner, lower));
+      double farEndOf(LineElement stem) =>
+          (stem.from.dy - head.center.dy).abs() >
+              (stem.to.dy - head.center.dy).abs()
+          ? stem.from.dy
+          : stem.to.dy;
+      expect(farEndOf(up), lessThan(head.top));
+      expect(farEndOf(down), greaterThan(head.bottom));
+      // One from each side of the head.
+      expect(up.from.dx, greaterThan(head.center.dx));
+      expect(down.from.dx, lessThan(head.center.dx));
+    });
+
+    test('takes the room of one note, not of two', () {
+      final shared = layoutOf(
+        voiceOf(1, NoteType.quarter),
+        voiceOf(2, NoteType.quarter),
+      );
+      final apart = layoutOf(
+        voiceOf(1, NoteType.quarter),
+        voiceOf(2, NoteType.quarter, pitch: 'G4'),
+      );
+      // Neither fills its page, so each system is as wide as its music.
+      expect(
+        shared.systems.single.width,
+        lessThan(apart.systems.single.width),
+      );
+    });
+
+    test('an eighth and a quarter share it too', () {
+      // The heads are the same; only the flags differ, and each voice has
+      // its own stem to carry them.
+      final upper = voiceOf(1, NoteType.eighth);
+      final lower = voiceOf(2, NoteType.quarter);
+      final built = layoutOf(upper, lower);
+      expect(headOf(built, lower), headOf(built, upper));
+    });
+
+    for (final (name, upperType, upperDots, lowerType, lowerDots) in const [
+      ('a half note and a quarter', NoteType.half, 0, NoteType.quarter, 0),
+      (
+        'a dotted note and a plain one',
+        NoteType.quarter,
+        1,
+        NoteType.quarter,
+        0,
+      ),
+      ('a whole note and a half', NoteType.whole, 0, NoteType.half, 0),
+    ]) {
+      test('$name are still written as two', () {
+        // One head cannot be both: the open one says the note is held, the
+        // dot that it is half as long again.
+        final upper = voiceOf(1, upperType, dots: upperDots);
+        final lower = voiceOf(2, lowerType, dots: lowerDots);
+        final built = layoutOf(upper, lower);
+        expect(
+          headOf(built, lower).overlaps(headOf(built, upper)),
+          isFalse,
+        );
+      });
+    }
+
+    test('the showcase has a note of both voices of the guitar', () {
+      final heads = <String, int>{};
+      for (final staff in showcaseStaves()) {
+        for (final element in staff.elements) {
+          if (element.role != ElementRole.notehead) continue;
+          final box = element.bounds;
+          final key =
+              '${staff.part.id} ${staff.pageTop.toStringAsFixed(3)} '
+              '${box.left.toStringAsFixed(3)} ${box.top.toStringAsFixed(3)}';
+          heads[key] = (heads[key] ?? 0) + 1;
+        }
+      }
+      expect(heads.values.where((count) => count == 2), hasLength(1));
+    });
+  });
 }

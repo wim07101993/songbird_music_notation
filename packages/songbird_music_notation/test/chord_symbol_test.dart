@@ -151,4 +151,142 @@ void main() {
       expect(words.bounds.bottom, lessThanOrEqualTo(chord.bounds.top));
     });
   });
+
+  group('symbols over short notes', () {
+    /// A measure of eighths with one of [symbols] over each of the first of
+    /// them, a null leaving its eighth bare, followed by a measure that opens
+    /// with a symbol of its own.
+    Score chart(List<String?> symbols) {
+      final part = Part(id: 'P1', name: 'Guitar');
+      final first = Measure(number: '1');
+      first.attributes
+        ..time = TimeSignature.simple(4, 4)
+        ..clefs[1] = Clef.treble;
+      for (var i = 0; i < 8; i++) {
+        first.add(
+          Chord(
+            position: Fraction(i, 8),
+            rhythm: const RhythmicDuration(NoteType.eighth),
+            notes: [Note(pitch: Pitch.parse('C5'))],
+          ),
+        );
+      }
+      for (final (index, symbol) in symbols.indexed) {
+        if (symbol == null) continue;
+        first.add(Harmony.parseSymbol(symbol, position: Fraction(index, 8))!);
+      }
+      final second = Measure(number: '2')
+        ..add(Harmony.parseSymbol('Am', position: Fraction.zero)!)
+        ..add(
+          Chord(
+            position: Fraction.zero,
+            rhythm: const RhythmicDuration(NoteType.whole),
+            notes: [Note(pitch: Pitch.parse('C5'))],
+          ),
+        );
+      part.measures.addAll([first, second]);
+      return Score(parts: [part]);
+    }
+
+    /// The box round everything drawn for each symbol, from left to right.
+    List<Rect> boxesOf(StaffLayout staff) {
+      final boxes = <Object, Rect>{};
+      for (final element in staff.elements) {
+        if (element.role != ElementRole.chordSymbol) continue;
+        final harmony = element.source!;
+        final seen = boxes[harmony];
+        boxes[harmony] = seen == null
+            ? element.bounds
+            : seen.expandToInclude(element.bounds);
+      }
+      return boxes.values.toList()..sort((a, b) => a.left.compareTo(b.left));
+    }
+
+    const long = ['C#m7b5', 'F#maj7', 'Bbm7', 'Ebmaj7', 'Abdim7', 'Dbsus4'];
+
+    test('are given the room to be read one at a time', () {
+      // Spaced for the notes alone, eighths stand closer together than the
+      // names over them are wide, and the names run into one another.
+      for (final width in const [60.0, 120.0, 400.0]) {
+        final system = LayoutEngine(
+          font: font,
+        ).layout(chart(long), width: width).systems.first;
+        final boxes = boxesOf(system.staves.single);
+        expect(boxes.length, greaterThanOrEqualTo(long.length));
+        for (var i = 1; i < boxes.length; i++) {
+          expect(
+            boxes[i].left - boxes[i - 1].right,
+            greaterThan(0.3),
+            reason: 'symbols ${i - 1} and $i on a page $width wide',
+          );
+        }
+      }
+    });
+
+    test('are still each over the note they are written at', () {
+      final built = LayoutEngine(font: font).layout(chart(long), width: 400);
+      final system = built.systems.single;
+      final boxes = boxesOf(system.staves.single);
+      final slot = system.measures.first;
+      for (var i = 0; i < long.length; i++) {
+        expect(boxes[i].left, closeTo(slot.xFor(Fraction(i, 8)), 0.01));
+      }
+    });
+
+    test('the last of a measure ends before the next measure begins', () {
+      final built =
+          LayoutEngine(
+            font: font,
+          ).layout(
+            chart(['C', 'C', 'C', 'C', 'C', 'C', 'C', 'F#m7b5']),
+            width: 400,
+          );
+      final system = built.systems.single;
+      final boxes = boxesOf(system.staves.single);
+      expect(boxes, hasLength(9));
+      // The one over the last eighth, and the one that opens measure two.
+      expect(boxes[7].right, lessThan(boxes[8].left));
+      expect(boxes[7].right, lessThan(system.measures.first.right));
+    });
+
+    test('a measure that already has the room is left as it was', () {
+      double widthOf(List<String?> symbols) => LayoutEngine(
+        font: font,
+      ).layout(chart(symbols), width: 400).systems.single.measures.first.width;
+      // A short name on every beat fits between the beats as they are.
+      expect(widthOf(['C', null, 'F', null, 'G', null, 'C']), widthOf([]));
+      expect(widthOf(long), greaterThan(widthOf([])));
+    });
+  });
+
+  test('"N.C." is written where the band is to stop playing', () {
+    final part = Part(id: 'P1', name: 'Guitar');
+    final measure = Measure(number: '1');
+    measure.attributes
+      ..time = TimeSignature.simple(4, 4)
+      ..clefs[1] = Clef.treble;
+    final harmony = Harmony.parseSymbol('N.C.', position: Fraction.zero)!;
+    measure
+      ..add(harmony)
+      ..add(
+        Chord(
+          position: Fraction.zero,
+          rhythm: const RhythmicDuration(NoteType.whole),
+          notes: [Note(pitch: Pitch.parse('C5'))],
+        ),
+      );
+    part.measures.add(measure);
+    expect(harmony.kind, ChordKind.none);
+
+    final staff = LayoutEngine(
+      font: font,
+    ).layout(Score(parts: [part]), width: 60).systems.single.staves.single;
+    final written = staff.elements
+        .whereType<TextElement>()
+        .where((element) => element.role == ElementRole.chordSymbol)
+        .map((element) => element.text)
+        .join();
+    // Not the root a file has to give such a chord, with nothing after it.
+    expect(written, 'N.C.');
+  });
 }

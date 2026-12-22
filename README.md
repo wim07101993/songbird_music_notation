@@ -112,10 +112,14 @@ The example opens a score, switches between reading and editing, writes notes,
 transposes, zooms, and saves back to MusicXML.
 
 The music-library button also carries a showcase score built to exercise the
-marks that go wrong when they go wrong — a braced grand staff, C clefs and a
-clef change, repeats, hairpins under a keyboard, a tuplet, ornaments and a
-fermata — in four measures, so a look at it says whether they are where they
-belong.
+marks that go wrong when they go wrong, so a look at it says whether they are
+where they belong. Its first four measures hold a braced grand staff, C clefs
+and a clef change, repeats, hairpins under a keyboard, a tuplet, ornaments and
+a fermata. The five after them are what a guitar part is full of: a
+multi-measure rest, a change of key and metre, an 8va line, the dashed bracket
+of a barré, fingerings and string numbers, chord symbols over short notes, two
+voices on one notehead, notes in parentheses and at cue size, and dashed and
+dotted curves.
 
 It starts on Greensleeves — two parts, eight measures — which says nothing about
 how any of this behaves under load. The music-library button in the toolbar

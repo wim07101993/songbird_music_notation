@@ -4,6 +4,7 @@ import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_score/songbird_score.dart';
 
 import 'support/showcase.dart';
+import 'support/snippet.dart';
 
 /// Slurs and ties: where they hang from and what they arch over.
 void main() {
@@ -337,6 +338,70 @@ void main() {
         above ? theirs.dy < point.dy : theirs.dy > point.dy,
         isTrue,
         reason: 'the slurs cross at ${point.dx.toStringAsFixed(1)}',
+      );
+    }
+  });
+
+  test('a curve the file writes broken is drawn broken', () {
+    // An editorial slur is dashed and a tie the composer did not write is
+    // dotted. Drawn solid they claim to be the composer's.
+    final staff = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('C5', notations: '<slur type="start" line-type="dashed"/>')}
+  ${noteXml('E5', notations: '<slur type="stop"/>')}
+  ${noteXml('G5', ties: '<tie type="start"/>', notations: '<tied type="start" line-type="dotted"/>')}
+  ${noteXml('G5', ties: '<tie type="stop"/>', notations: '<tied type="stop"/>')}
+</measure>
+<measure number="2">
+  ${noteXml('C5', notations: '<slur type="start"/>')}
+  ${noteXml('E5', notations: '<slur type="stop"/>')}
+  ${noteXml('G5', ties: '<tie type="start"/>', notations: '<tied type="start"/>')}
+  ${noteXml('G5', ties: '<tie type="stop"/>', notations: '<tied type="stop"/>')}
+</measure>
+'''),
+          width: 120,
+        )
+        .systems
+        .single
+        .staves
+        .single;
+    List<LineStyle> stylesOf(ElementRole role) =>
+        (staff.elements
+                .whereType<CurveElement>()
+                .where((curve) => curve.role == role)
+                .toList()
+              ..sort((a, b) => a.start.dx.compareTo(b.start.dx)))
+            .map((curve) => curve.lineStyle)
+            .toList();
+    expect(stylesOf(ElementRole.slur), [LineStyle.dashed, LineStyle.solid]);
+    expect(stylesOf(ElementRole.tie), [LineStyle.dotted, LineStyle.solid]);
+  });
+
+  test('a broken slur keeps its style on both sides of a system break', () {
+    final staves = [
+      for (final system
+          in LayoutEngine(font: font)
+              .layout(
+                scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('C5', type: 'whole', duration: 16, notations: '<slur type="start" line-type="dashed"/>')}
+</measure>
+<measure number="2"><print new-system="yes"/>
+  ${noteXml('E5', type: 'whole', duration: 16, notations: '<slur type="stop"/>')}
+</measure>
+'''),
+                width: 80,
+              )
+              .systems)
+        system.staves.single,
+    ];
+    expect(staves, hasLength(2));
+    for (final staff in staves) {
+      expect(
+        staff.elements.whereType<CurveElement>().map((c) => c.lineStyle),
+        [LineStyle.dashed],
       );
     }
   });

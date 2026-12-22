@@ -26,6 +26,7 @@
 library;
 
 export 'src/interaction/edit_actions.dart';
+export 'src/layout/direction_spans.dart';
 export 'src/layout/engraving_style.dart';
 export 'src/layout/font_metrics.dart';
 export 'src/layout/glyphs.dart';

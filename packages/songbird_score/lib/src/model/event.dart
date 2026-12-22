@@ -54,6 +54,10 @@ class Note {
     this.color,
     this.string,
     this.fret,
+    this.fingering,
+    this.pluck,
+    this.harmonic,
+    this.parentheses = false,
     this.printObject = true,
     this.printSpacing = true,
   });
@@ -92,8 +96,27 @@ class Note {
   /// Which string the note is played on, counted from the highest, and where
   /// it is stopped. What a tablature staff is written from: the string says
   /// which line the number goes on, and the fret is the number.
+  ///
+  /// On an ordinary staff the string is printed as a number in a circle and
+  /// the fret is not printed at all.
   int? string;
   int? fret;
+
+  /// The finger that stops the note, as the source wrote it: `2`, or `0` for
+  /// an open string. Belongs to the notehead rather than to the chord, since
+  /// every note of a chord is stopped by a finger of its own.
+  String? fingering;
+
+  /// The finger that plucks the note, as guitar music letters them: `p`, `i`,
+  /// `m` or `a`.
+  String? pluck;
+
+  /// Set when the note is played as a harmonic.
+  Harmonic? harmonic;
+
+  /// Whether the notehead is written in parentheses, as an optional note or
+  /// one that is only played the second time is.
+  bool parentheses;
 
   /// Whether the notehead is printed at all.
   ///
@@ -142,6 +165,14 @@ class Note {
     tied: tied,
     instrumentId: instrumentId,
     color: color,
+    string: string,
+    fret: fret,
+    fingering: fingering,
+    pluck: pluck,
+    harmonic: harmonic,
+    parentheses: parentheses,
+    printObject: printObject,
+    printSpacing: printSpacing,
   );
 
   @override
@@ -191,6 +222,7 @@ class Chord extends MusicalEvent {
     this.tremolo,
     this.grace,
     this.cue = false,
+    this.size = NoteSize.full,
     this.arpeggiate = false,
     this.nonArpeggiate = false,
   });
@@ -221,10 +253,19 @@ class Chord extends MusicalEvent {
   /// A cue-sized note.
   bool cue;
 
+  /// The size the chord is printed at, for one that is small without being a
+  /// cue.
+  NoteSize size;
+
   bool arpeggiate;
   bool nonArpeggiate;
 
   bool get isGrace => grace != null;
+
+  /// Whether the chord is printed small: a cue, or a note the source asked
+  /// to have at that size.
+  bool get isCueSized =>
+      cue || size == NoteSize.cue || size == NoteSize.graceCue;
 
   @override
   Fraction get duration => isGrace ? Fraction.zero : rhythm.value;
@@ -279,6 +320,7 @@ class Chord extends MusicalEvent {
     tremolo: tremolo,
     grace: grace,
     cue: cue,
+    size: size,
     arpeggiate: arpeggiate,
     nonArpeggiate: nonArpeggiate,
   );
@@ -354,6 +396,8 @@ class Rest extends MusicalEvent {
     measureDuration: measureDuration,
     fermatas: [...fermatas],
     cue: cue,
+    printObject: printObject,
+    printSpacing: printSpacing,
   );
 
   @override

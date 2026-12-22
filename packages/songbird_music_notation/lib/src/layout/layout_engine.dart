@@ -2,10 +2,12 @@ import 'dart:math' as math;
 
 import 'package:flutter/painting.dart';
 import 'package:songbird_music_notation/src/layout/barline_metrics.dart';
+import 'package:songbird_music_notation/src/layout/direction_spans.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';
 import 'package:songbird_music_notation/src/layout/layout_elements.dart';
+import 'package:songbird_music_notation/src/layout/multi_measure_rests.dart';
 import 'package:songbird_music_notation/src/layout/score_layout.dart';
 import 'package:songbird_music_notation/src/layout/spacing.dart';
 import 'package:songbird_music_notation/src/layout/staff_builder.dart';
@@ -62,18 +64,75 @@ class LayoutEngine {
     // which is the difference between a symphony laying out in a moment and
     // in a second.
     final spannerIndex = [for (final part in score.parts) SpannerIndex(part)];
+    final directionSpans = [
+      for (final part in score.parts) DirectionSpans(part),
+    ];
+    final multiMeasureRests = MultiMeasureRests(score);
     final measureCount = score.measureCount;
+
+    MeasureSpacing planOf(int index) => spacing.planMeasure(
+      score,
+      index,
+      [
+        for (var p = 0; p < score.parts.length; p++)
+          if (index < contextsByPart[p].length)
+            contextsByPart[p][index]
+          else
+            MusicalContext(),
+      ],
+      directionSpans: directionSpans,
+    );
 
     final plans = <MeasureSpacing>[];
     for (var index = 0; index < measureCount; index++) {
+      // A measure under the multi-measure rest of the one before it is not
+      // printed, and takes no room: the bar that stands for it has it all.
+      if (multiMeasureRests.hides(index)) {
+        plans.add(
+          MeasureSpacing(
+            index: index,
+            columns: const [],
+            leadingWidth: 0,
+            headExtent: 0,
+            trailingWidth: 0,
+            barlineReserve: 0,
+            naturalWidth: 0,
+            hasClefChange: false,
+            hasKeyChange: false,
+            hasTimeChange: false,
+          ),
+        );
+        continue;
+      }
+      final plan = planOf(index);
+      final length = multiMeasureRests.lengthAt(index);
+      if (length == null) {
+        plans.add(plan);
+        continue;
+      }
+      // The bar of a multi-measure rest is closed by the barline of the last
+      // measure it stands for — the double bar before a new section, more
+      // often than not — so that is the barline it keeps room for. And it is
+      // given some length of its own: left the width of the one whole rest
+      // the file wrote in it, there would be no bar to draw.
+      final closing = planOf(index + length - 1).barlineReserve;
+      final trailing = plan.trailingWidth - plan.barlineReserve + closing;
       plans.add(
-        spacing.planMeasure(score, index, [
-          for (var p = 0; p < score.parts.length; p++)
-            if (index < contextsByPart[p].length)
-              contextsByPart[p][index]
-            else
-              MusicalContext(),
-        ]),
+        MeasureSpacing(
+          index: index,
+          columns: plan.columns,
+          leadingWidth: plan.leadingWidth,
+          headExtent: plan.headExtent,
+          trailingWidth: trailing,
+          barlineReserve: closing,
+          naturalWidth: math.max(
+            plan.naturalWidth - plan.trailingWidth + trailing,
+            plan.leadingWidth + _multiMeasureRestWidth + closing,
+          ),
+          hasClefChange: plan.hasClefChange,
+          hasKeyChange: plan.hasKeyChange,
+          hasTimeChange: plan.hasTimeChange,
+        ),
       );
     }
 
@@ -89,6 +148,7 @@ class LayoutEngine {
       plans: plans,
       contextsByPart: contextsByPart,
       spacing: spacing,
+      multiMeasureRests: multiMeasureRests,
       available: available,
     );
 
@@ -105,6 +165,8 @@ class LayoutEngine {
         contextsByPart: contextsByPart,
         spacing: spacing,
         spannerIndex: spannerIndex,
+        directionSpans: directionSpans,
+        multiMeasureRests: multiMeasureRests,
         left: left,
         width: available,
         top: y,
@@ -123,6 +185,10 @@ class LayoutEngine {
     );
   }
 
+  /// How long the bar of a multi-measure rest is before anything stretches
+  /// it, in staff spaces: long enough to be read as a bar and not as a mark.
+  static const double _multiMeasureRestWidth = 10;
+
   // --------------------------------------------------------- system breaks
 
   /// Packs measures into systems that fit [available].
@@ -135,12 +201,17 @@ class LayoutEngine {
     required List<MeasureSpacing> plans,
     required List<List<MusicalContext>> contextsByPart,
     required SpacingEngine spacing,
+    required MultiMeasureRests multiMeasureRests,
     required double available,
   }) {
     final ranges = <_SystemRange>[];
     var start = 0;
     var used = 0.0;
     var startFurniture = 0.0;
+    // How many measures of the system being filled are printed: the ones
+    // under a multi-measure rest are counted with the bar that stands for
+    // them, which is one measure to the eye.
+    var printed = 0;
 
     for (var index = 0; index < plans.length; index++) {
       final plan = plans[index];
@@ -163,10 +234,13 @@ class LayoutEngine {
       // reader following four-measure phrases wants each line to hold one.
       final perSystem = style.measuresPerSystem;
       final countedOut =
-          perSystem != null && perSystem > 0 && index - start >= perSystem;
+          perSystem != null && perSystem > 0 && printed >= perSystem;
 
       final width = _measureWidth(plan, furniture);
+      // Never in front of a measure that is not printed: it belongs to the
+      // multi-measure rest before it, and a system cannot begin with nothing.
       if (index > start &&
+          !multiMeasureRests.hides(index) &&
           (forcedBreak || countedOut || used + width > available)) {
         ranges.add(
           _SystemRange(start: start, end: index - 1, furniture: startFurniture),
@@ -179,11 +253,13 @@ class LayoutEngine {
           spacing,
         );
         used = _measureWidth(plan, startFurniture);
+        printed = 1;
         continue;
       }
 
       if (index == start) startFurniture = furniture;
       used += width;
+      if (!multiMeasureRests.hides(index)) printed++;
     }
 
     if (start < plans.length) {
@@ -366,6 +442,8 @@ class LayoutEngine {
     required List<List<MusicalContext>> contextsByPart,
     required SpacingEngine spacing,
     required List<SpannerIndex> spannerIndex,
+    required List<DirectionSpans> directionSpans,
+    required MultiMeasureRests multiMeasureRests,
     required double left,
     required double width,
     required double top,
@@ -397,7 +475,12 @@ class LayoutEngine {
     final nearlyFull = natural >= width * _lastSystemFillThreshold;
     final justify = (!isLast || nearlyFull) && surplus > 0;
     final stretch = justify && flexible > 0 ? surplus / flexible : 0.0;
-    final padding = justify && rigid ? surplus / included.length : 0.0;
+    // Between the measures that are printed. One under a multi-measure rest
+    // has no width to add to.
+    final printed = included
+        .where((plan) => !multiMeasureRests.hides(plan.index))
+        .length;
+    final padding = justify && rigid ? surplus / printed : 0.0;
 
     final slots = <MeasureSlot>[];
     var x = 0.0;
@@ -407,7 +490,9 @@ class LayoutEngine {
       // reprinted in front of it, not start where they end.
       final leading = math.max(plan.leadingWidth, furniture + plan.headExtent);
       final grown = plan.flexibleWidth * (1 + stretch);
-      final measureWidth = leading + grown + plan.trailingWidth + padding;
+      final measureWidth = multiMeasureRests.hides(plan.index)
+          ? 0.0
+          : leading + grown + plan.trailingWidth + padding;
 
       final positions = <Fraction, double>{};
       final scale = plan.flexibleWidth > 0 ? grown / plan.flexibleWidth : 1.0;
@@ -460,8 +545,11 @@ class LayoutEngine {
           metrics: metrics,
           spacing: spacing,
           systemWidth: x,
+          rightMargin: width,
           lineCount: details.staffLines,
           spanners: spannerIndex[p],
+          directionSpans: directionSpans[p],
+          multiMeasureRests: multiMeasureRests,
           // The top staff of the score carries the volta brackets for all of
           // it, the way a conductor's score is written.
           showsEndings: p == 0 && staff == 1,
@@ -505,6 +593,7 @@ class LayoutEngine {
       score: score,
       staves: staves,
       slots: slots,
+      multiMeasureRests: multiMeasureRests,
       top: systemTop,
       width: x,
       isFirstSystem: isFirstSystem,
@@ -611,6 +700,7 @@ class LayoutEngine {
             control2: Offset.lerp(start, end, 0.75)! + normal * bulge,
             thickness: style.lines.slurMidpointThickness,
             endThickness: style.lines.slurEndpointThickness,
+            lineStyle: spanner.lineStyle,
             role: ElementRole.slur,
             source: spanner,
           ),
@@ -624,6 +714,7 @@ class LayoutEngine {
     required Score score,
     required List<StaffLayout> staves,
     required List<MeasureSlot> slots,
+    required MultiMeasureRests multiMeasureRests,
     required double top,
     required double width,
     required bool isFirstSystem,
@@ -699,6 +790,9 @@ class LayoutEngine {
           }
 
           if (BarlineMetrics.yieldsToNext(part, slot.index)) continue;
+          // As on the staves: a multi-measure rest has one barline, after
+          // the last measure it stands for.
+          if (multiMeasureRests.hides(slot.index + 1)) continue;
           final shape = BarlineMetrics.of(
             measure?.rightBarline,
             style,
@@ -792,6 +886,8 @@ class LayoutEngine {
         if (!numbering.showsAt(index: slot.index, startsSystem: i == 0)) {
           continue;
         }
+        // A measure that is not printed has no barline to hang a number on.
+        if (multiMeasureRests.hides(slot.index)) continue;
         final label = _measureLabel(score, slot.index);
         if (label.isEmpty) continue;
         final size = metrics.measureText(label, fontSize: fontSize);
