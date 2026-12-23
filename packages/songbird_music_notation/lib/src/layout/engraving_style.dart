@@ -59,6 +59,7 @@ class EngravingStyle {
     this.measureNumbers = MeasureNumbering.everySystem,
     this.measuresPerSystem,
     this.honourSystemBreaks = true,
+    this.hideEmptyParts = false,
     this.colors = const NotationColors(),
     this.fonts = const NotationFonts(),
     this.lines = const EngravingDefaults(),
@@ -250,6 +251,20 @@ class EngravingStyle {
   /// A measure too wide for a system still gets one to itself.
   final int? measuresPerSystem;
 
+  /// Whether a part is left out of the systems it has nothing to play in.
+  ///
+  /// Off by default, so that every system holds every part and each is found
+  /// at the same place in all of them. Turned on, a system shows only the
+  /// parts that play in it, which is how a printed orchestral score saves its
+  /// paper — and how a singer's twelve bars of rest stop pushing the piano off
+  /// a screen.
+  ///
+  /// It is all of a part's staves or none of them: a piano whose left hand
+  /// rests is still a piano on two staves. Only rests are ever left out. A
+  /// part with a chord symbol, a tempo mark or any other direction in the
+  /// system stays, and a system in which nobody plays keeps every part.
+  final bool hideEmptyParts;
+
   final NotationColors colors;
 
   /// The typefaces used for the writing around the notes.
@@ -313,6 +328,7 @@ class EngravingStyle {
     measureNumbers,
     measuresPerSystem,
     honourSystemBreaks,
+    hideEmptyParts,
     colors,
     fonts,
     lines,
@@ -391,6 +407,7 @@ class EngravingStyle {
     MeasureNumbering? measureNumbers,
     Object? measuresPerSystem = _keep,
     bool? honourSystemBreaks,
+    bool? hideEmptyParts,
     NotationColors? colors,
     NotationFonts? fonts,
     EngravingDefaults? lines,
@@ -442,6 +459,7 @@ class EngravingStyle {
         ? this.measuresPerSystem
         : measuresPerSystem as int?,
     honourSystemBreaks: honourSystemBreaks ?? this.honourSystemBreaks,
+    hideEmptyParts: hideEmptyParts ?? this.hideEmptyParts,
     colors: colors ?? this.colors,
     fonts: fonts ?? this.fonts,
     lines: lines ?? this.lines,

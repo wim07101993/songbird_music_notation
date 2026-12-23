@@ -56,6 +56,7 @@ void main() {
     timeGap: 1.5,
     graceNoteScale: 0.65,
     cueNoteScale: 0.8,
+    hideEmptyParts: true,
     colors: NotationColors(ink: Color(0xFF102030)),
     fonts: NotationFonts(lyrics: 'Georgia', text: 'Inter'),
   );

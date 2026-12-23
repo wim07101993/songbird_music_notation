@@ -416,6 +416,16 @@ class _ThemeDialogState extends State<ThemeDialog> {
               ],
             ),
           ),
+          SwitchListTile(
+            dense: true,
+            title: const Text('Hide empty parts'),
+            subtitle: const Text(
+              'Leave a part out of the lines it only has rests in',
+            ),
+            value: _style.hideEmptyParts,
+            onChanged: (value) =>
+                _style = _style.copyWith(hideEmptyParts: value),
+          ),
 
           _heading(context, 'Measurements'),
           const ListTile(

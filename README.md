@@ -69,7 +69,8 @@ by default so that nothing engraves on a timer unless it was asked to.
 margin; `measuresPerSystem` breaks every four measures instead, which is what a
 hymn book or a folk collection wants. Measure numbers are printed at the start
 of every system by default, and `MeasureNumbering.none` or
-`MeasureNumbering.every(5)` says otherwise.
+`MeasureNumbering.every(5)` says otherwise. `hideEmptyParts` leaves a part out
+of the systems in which it has nothing but rests.
 
 **Theming.** `EngravingStyle` is the score's theme, and every field of it can
 be changed one at a time. Colours — ink, staff lines, background, selection,
