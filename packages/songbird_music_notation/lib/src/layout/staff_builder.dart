@@ -91,7 +91,7 @@ class StaffContentBuilder {
     required this.spanners,
     required this.directionSpans,
     required this.multiMeasureRests,
-    this.showsEndings = false,
+    this.endingsPart,
   }) : _geometry = StaffGeometry(
          top: 0,
          lineCount: lineCount,
@@ -124,12 +124,16 @@ class StaffContentBuilder {
   /// The runs of silent measures the score writes as one bar each.
   final MultiMeasureRests multiMeasureRests;
 
-  /// Whether volta brackets are drawn over this staff.
+  /// The part whose volta brackets are drawn over this staff, or null when
+  /// none are.
   ///
   /// One staff of the score carries them — the top one — because a repeat
   /// ending is an instruction to everybody playing. Drawn over every part they
   /// would be a row of brackets down the page rather than a direction.
-  final bool showsEndings;
+  ///
+  /// Not always this staff's own part: where the first part of the score is
+  /// left out of a system, the staff that comes out on top draws its endings.
+  final Part? endingsPart;
 
   final StaffGeometry _geometry;
   final List<LayoutElement> _elements = [];
@@ -1936,14 +1940,15 @@ class StaffContentBuilder {
   /// across the system, and one that dipped over a quiet bar and rose over a
   /// loud one would no longer look like a single line.
   void _drawEndings(List<StaffMeasure> measures) {
-    if (!showsEndings || measures.isEmpty) return;
+    final endingsPart = this.endingsPart;
+    if (endingsPart == null || measures.isEmpty) return;
 
     final spans = <_EndingSpan>[];
 
     // A bracket that began on an earlier system runs on into this one, without
     // its hook or its number: both were printed where it started.
     final first = measures.first;
-    var open = _endingOpenBefore(first.slot.index);
+    var open = _endingOpenBefore(endingsPart, first.slot.index);
     if (open != null) {
       spans.add(
         _EndingSpan(
@@ -1956,7 +1961,10 @@ class StaffContentBuilder {
     }
 
     for (final entry in measures) {
-      final starts = entry.measure.leftBarline?.ending;
+      final measure = entry.slot.index < endingsPart.measures.length
+          ? endingsPart.measures[entry.slot.index]
+          : null;
+      final starts = measure?.leftBarline?.ending;
       if (starts != null && starts.type == EndingType.start) {
         open = starts;
         spans.add(
@@ -1974,7 +1982,7 @@ class StaffContentBuilder {
       }
       if (open == null || spans.isEmpty) continue;
       spans.last.right = entry.slot.right;
-      final stops = entry.measure.rightBarline?.ending;
+      final stops = measure?.rightBarline?.ending;
       if (stops == null || stops.type == EndingType.start) continue;
       // A "discontinue" is an ending that simply stops being written — a last
       // time bar that runs on into the rest of the piece — so it is left open.
@@ -2042,8 +2050,8 @@ class StaffContentBuilder {
     }
   }
 
-  /// The ending a measure before [index] left open, if any.
-  Ending? _endingOpenBefore(int index) {
+  /// The ending a measure of [part] before [index] left open, if any.
+  Ending? _endingOpenBefore(Part part, int index) {
     for (var i = math.min(index, part.measures.length) - 1; i >= 0; i--) {
       final measure = part.measures[i];
       final stops = measure.rightBarline?.ending;

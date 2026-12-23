@@ -152,6 +152,8 @@ class LayoutEngine {
     );
 
     final systems = <SystemLayout>[];
+    // The parts an earlier system has already named in full.
+    final namedParts = Set<Part>.identity();
     var y = style.pageMargin + headerHeight;
 
     for (var systemIndex = 0; systemIndex < breaks.length; systemIndex++) {
@@ -169,9 +171,10 @@ class LayoutEngine {
         left: left,
         width: available,
         top: y,
-        isFirstSystem: systemIndex == 0,
+        namedParts: namedParts,
       );
       systems.add(system);
+      namedParts.addAll(system.staves.map((staff) => staff.part));
       y = system.top + system.height + style.systemDistance;
     }
 
@@ -446,7 +449,7 @@ class LayoutEngine {
     required double left,
     required double width,
     required double top,
-    required bool isFirstSystem,
+    required Set<Part> namedParts,
   }) {
     // Lay the measures out at their natural widths, then share out whatever is
     // left over so the system reaches the right margin.
@@ -514,9 +517,11 @@ class LayoutEngine {
 
     // Build every staff, then stack them by how much room they turned out to
     // need.
+    final shown = _partsShownIn(score, range);
     final built = <_BuiltStaff>[];
     for (var p = 0; p < score.parts.length; p++) {
       final part = score.parts[p];
+      if (!shown.contains(part)) continue;
       final contexts = contextsByPart[p];
       final staffCount = range.start < contexts.length
           ? contexts[range.start].staffCount
@@ -549,9 +554,11 @@ class LayoutEngine {
           spanners: spannerIndex[p],
           directionSpans: directionSpans[p],
           multiMeasureRests: multiMeasureRests,
-          // The top staff of the score carries the volta brackets for all of
-          // it, the way a conductor's score is written.
-          showsEndings: p == 0 && staff == 1,
+          // The top staff of the system carries the volta brackets for all of
+          // it, the way a conductor's score is written. They are the first
+          // part's whichever part that staff belongs to, so that leaving the
+          // first part out does not take the endings with it.
+          endingsPart: built.isEmpty ? score.parts.first : null,
         );
         built.add(_BuiltStaff(partIndex: p, layout: builder.build(entries)));
       }
@@ -595,7 +602,7 @@ class LayoutEngine {
       multiMeasureRests: multiMeasureRests,
       top: systemTop,
       width: x,
-      isFirstSystem: isFirstSystem,
+      namedParts: namedParts,
     );
     _addCrossStaffSlurs(
       score: score,
@@ -617,6 +624,41 @@ class LayoutEngine {
       elements: systemElements,
       height: cursor + contentBottom,
     );
+  }
+
+  /// The parts that are given their staves in the system over [range].
+  ///
+  /// All of them, unless the style leaves out the empty ones — and even then
+  /// all of them where nobody plays: a silence everybody shares is still
+  /// music, and a system has to have something in it to be one.
+  Set<Part> _partsShownIn(Score score, _SystemRange range) {
+    final all = Set<Part>.identity()..addAll(score.parts);
+    if (!style.hideEmptyParts) return all;
+    final playing = Set<Part>.identity()
+      ..addAll(score.parts.where((part) => !_hasOnlyRests(part, range)));
+    return playing.isEmpty ? all : playing;
+  }
+
+  /// Whether [part] has nothing but rests written in the measures of [range].
+  ///
+  /// Asked of what is printed and not only of what sounds: a chord symbol or a
+  /// tempo mark over a resting staff is written there for somebody to read.
+  bool _hasOnlyRests(Part part, _SystemRange range) {
+    for (var i = range.start; i <= range.end; i++) {
+      if (i >= part.measures.length) break;
+      for (final event in part.measures[i].events) {
+        final prints = switch (event) {
+          Rest() => false,
+          final Chord chord => chord.isPrinted || chord.lyrics.isNotEmpty,
+          final Direction direction => direction.types.any(
+            (type) => type is! UnknownDirection,
+          ),
+          _ => true,
+        };
+        if (prints) return false;
+      }
+    }
+    return true;
   }
 
   /// The slurs that run from one staff of an instrument to another.
@@ -716,7 +758,7 @@ class LayoutEngine {
     required MultiMeasureRests multiMeasureRests,
     required double top,
     required double width,
-    required bool isFirstSystem,
+    required Set<Part> namedParts,
   }) {
     final elements = <LayoutElement>[];
     if (staves.isEmpty) return elements;
@@ -965,16 +1007,18 @@ class LayoutEngine {
       1.5,
     );
 
-    // The first system names each part in full; later systems use the short
-    // name, which is what the abbreviation is for.
+    // The first system a part is in names it in full; later systems use the
+    // short name, which is what the abbreviation is for. That is the first
+    // system of the score, unless the part was left out of it.
     for (var i = 0; i < staves.length; i++) {
       final staff = staves[i];
       if (staff.staffNumber != 1) continue;
-      final name = isFirstSystem
+      final isNamedInFull = !namedParts.contains(staff.part);
+      final name = isNamedInFull
           ? (staff.part.printName ? staff.part.name : '')
           : (staff.part.printAbbreviation ? staff.part.abbreviation ?? '' : '');
       if (name.isEmpty) continue;
-      final fontSize = isFirstSystem
+      final fontSize = isNamedInFull
           ? style.partNameFontSize
           : style.partNameFontSize * 0.9;
       // "Clarinet in B♭" is what the instrument is called, and the flat is not
