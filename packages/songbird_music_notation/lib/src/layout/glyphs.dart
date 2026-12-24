@@ -106,6 +106,12 @@ abstract final class NotationGlyphs {
     NoteType.oneThousandTwentyFourth => SmuflGlyphs.rest1024th,
   };
 
+  /// A whole rest off the staff, with the piece of line it hangs from.
+  static const SmuflGlyph wholeRestWithLine = SmuflGlyphs.restWholeLegerLine;
+
+  /// A half rest off the staff, with the piece of line it lies on.
+  static const SmuflGlyph halfRestWithLine = SmuflGlyphs.restHalfLegerLine;
+
   /// The flag on an unbeamed stem, or `null` for a note that has none.
   static SmuflGlyph? flag(NoteType type, {required bool stemUp}) {
     if (type.flagCount == 0) return null;

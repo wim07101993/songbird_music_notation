@@ -52,10 +52,28 @@ class SpannerIndex {
       (_byEvent[spanner.start] ??= []).add(spanner);
       (_byEvent[spanner.end] ??= []).add(spanner);
     }
+    for (final measure in part.measures) {
+      final voices = <int, Set<int>>{};
+      for (final event in measure.timedEvents) {
+        if (event is Rest && !event.printObject) continue;
+        (voices[event.staff] ??= {}).add(event.voice);
+      }
+      for (final event in measure.timedEvents) {
+        if (!_byEvent.containsKey(event)) continue;
+        if ((voices[event.staff]?.length ?? 0) > 1) _onSharedStaff.add(event);
+      }
+    }
   }
 
   final Map<MusicalEvent, List<Spanner>> _byEvent = {};
   final Map<Spanner, int> _order = {};
+  final Set<MusicalEvent> _onSharedStaff = {};
+
+  /// Whether another voice is written on the staff of [event] in its measure.
+  ///
+  /// Asked here because a staff knows only the measures of its own system, and
+  /// the other end of a curve may be on the next.
+  bool sharesStaff(MusicalEvent event) => _onSharedStaff.contains(event);
 
   /// Every spanner with an endpoint among [events], in the order the part
   /// lists them, so that what is drawn on top of what does not depend on which
@@ -188,7 +206,33 @@ class StaffContentBuilder {
     for (final entry in measures) {
       _drawMeasure(entry);
     }
+    // Rests wait until every note is in its place, since they give way to the
+    // notes of the other voices. A beam goes round the rests it spans in its
+    // own voice, so those come before it. The rest come after, and go round
+    // the beams: a beam moved past a rest of another voice would draw out the
+    // stems of all its notes.
+    final beamSpans = [
+      for (final run in _beamRuns(measures))
+        if ((_placements[run.first], _placements[run.last]) case (
+          final first?,
+          final last?,
+        ))
+          (voice: run.first.voice, left: first.stemX, right: last.stemX),
+    ];
+    bool isUnderBeamOfItsVoice(_PendingRest pending) => beamSpans.any(
+      (span) =>
+          span.voice == pending.rest.voice &&
+          span.left < pending.x &&
+          pending.x < span.right,
+    );
+    for (final pending in _pendingRests.where(isUnderBeamOfItsVoice)) {
+      _drawRest(pending.rest, pending.x, pending.entry);
+    }
     _drawBeams(measures);
+    for (final pending in _pendingRests) {
+      if (isUnderBeamOfItsVoice(pending)) continue;
+      _drawRest(pending.rest, pending.x, pending.entry);
+    }
     _drawOrphanStems();
     _drawMarks();
     _drawSpanners();
@@ -324,7 +368,9 @@ class StaffContentBuilder {
         case final Rest rest:
           // The whole rest the file wrote in the first measure of a
           // multi-measure rest is what the bar is drawn in place of.
-          if (restLength == null) _drawRest(rest, eventX, entry);
+          if (restLength == null) {
+            _pendingRests.add(_PendingRest(rest, eventX, entry));
+          }
         case Direction():
           break; // Placed against the part rather than this staff.
         case final Harmony harmony:
@@ -381,10 +427,7 @@ class StaffContentBuilder {
     return false;
   }
 
-  /// Where a rest has already been drawn at each moment of each measure, so
-  /// that the next voice's can step below it.
-  final Map<(int, Fraction), List<({double top, double bottom})>> _restLanes =
-      {};
+  final List<_PendingRest> _pendingRests = [];
 
   /// Whether more than one voice is written on this staff in [entry].
   ///
@@ -416,9 +459,12 @@ class StaffContentBuilder {
 
   /// How much room the measure's own opening barline takes at its left edge,
   /// including the air the spacing engine reserved in front of it.
+  ///
+  /// None at the head of a system, where the clef and the key come before it.
   double _leftBarlineExtent(StaffMeasure entry) {
     final barline = entry.measure.leftBarline;
     if (barline == null ||
+        entry.isSystemStart ||
         BarlineMetrics.yieldsToPrevious(part, entry.slot.index)) {
       return 0;
     }
@@ -610,12 +656,12 @@ class StaffContentBuilder {
       _drawBarlineAt(
         entry.measure.leftBarline,
         entry.measure,
-        // On the measure line itself. An opening repeat *is* the barline
-        // between the two measures; standing it off from the line leaves it
-        // hanging in the gap with nothing to divide.
-        left:
-            entry.slot.left +
-            BarlineMetrics.separationBefore(part, entry.slot.index, style),
+        left: BarlineMetrics.leftEdgeOfOpeningBarline(
+          part,
+          entry.slot,
+          style,
+          metrics,
+        ),
       );
     }
 
@@ -1623,63 +1669,6 @@ class StaffContentBuilder {
           )
         : _geometry.yForStaffPosition(position);
 
-    // Two voices resting at the same moment cannot both have the place a
-    // single rest would take, and a condensed score puts three or four of them
-    // there. Each in turn steps below the ones already written, in voice
-    // order, so that the lines can be read apart.
-    final lane = (entry.slot.index, rest.position);
-    final clef = entry.context.clefFor(staffNumber);
-    final taken = _restLanes.putIfAbsent(lane, () {
-      // The notes the other voices are playing at that moment are in the way
-      // as much as their rests are.
-      final held = <({double top, double bottom})>[];
-      for (final event in entry.measure.eventsOnStaff(staffNumber)) {
-        if (event is! Chord || event.position != rest.position) continue;
-        if (!event.isPrinted) continue;
-        var top = double.infinity;
-        var bottom = double.negativeInfinity;
-        // Where the chord is written, which under an 8va is not where the
-        // staff's clef alone would put it.
-        final written = clef.copyWith(
-          octaveChange:
-              clef.octaveChange +
-              directionSpans.octavesWrittenBelowSounding(event),
-        );
-        for (final note in event.notes) {
-          final pitch = note.displayPitch;
-          if (pitch == null || !note.printObject) continue;
-          final centre = _geometry.yForPitch(pitch, written);
-          top = math.min(top, centre);
-          bottom = math.max(bottom, centre);
-        }
-        if (top.isInfinite) continue;
-        // Stem and flag included: a rest tucked under a notehead is still in
-        // the way of what hangs from it.
-        final shape = ChordShape.of(event, written, lineCount: lineCount);
-        if (shape.stemUp) {
-          top -= style.stemLength;
-        } else {
-          bottom += style.stemLength;
-        }
-        held.add((top: top - 0.3, bottom: bottom + 0.3));
-      }
-      return held;
-    });
-    final above = metrics.glyphTop(glyph);
-    final below = metrics.glyphBottom(glyph);
-    for (var tries = 0; tries < 8; tries++) {
-      ({double top, double bottom})? clash;
-      for (final used in taken) {
-        if (y - above < used.bottom + 0.2 && y - below > used.top - 0.2) {
-          clash = used;
-          break;
-        }
-      }
-      if (clash == null) break;
-      y = clash.bottom + 0.2 + above;
-    }
-    taken.add((top: y - above, bottom: y - below));
-
     // A whole-measure rest is centred in the measure rather than placed at the
     // downbeat, which is how a reader expects to see it.
     final restX = rest.isMeasureRest
@@ -1688,13 +1677,35 @@ class StaffContentBuilder {
               metrics.advanceWidth(glyph) / 2
         : x;
 
+    final shift = _shiftClearOfVoices(
+      rest,
+      entry,
+      Rect.fromLTRB(
+        restX,
+        y - metrics.glyphTop(glyph),
+        restX + metrics.advanceWidth(glyph),
+        y - metrics.glyphBottom(glyph),
+      ),
+    );
+    y += shift;
+
+    // A whole or a half rest hangs from a line or lies on one, and off the
+    // staff it brings its own.
+    final isOffStaff =
+        y < _geometry.lineY(lineCount) - 0.01 || y > _geometry.lineY(1) + 0.01;
+    final drawn = switch (type) {
+      NoteType.whole when isOffStaff => NotationGlyphs.wholeRestWithLine,
+      NoteType.half when isOffStaff => NotationGlyphs.halfRestWithLine,
+      _ => glyph,
+    };
+
     _elements.add(
       GlyphElement(
-        glyph: glyph,
+        glyph: drawn,
         origin: Offset(restX, y),
         role: ElementRole.rest,
-        size: metrics.glyphSize(glyph),
-        aboveOrigin: metrics.glyphTop(glyph),
+        size: metrics.glyphSize(drawn),
+        aboveOrigin: metrics.glyphTop(drawn),
         source: rest,
         owner: rest,
       ),
@@ -1707,7 +1718,10 @@ class StaffContentBuilder {
         _elements.add(
           GlyphElement(
             glyph: dot,
-            origin: Offset(dotX, _geometry.yForStaffPosition(lineCount)),
+            origin: Offset(
+              dotX,
+              _geometry.yForStaffPosition(lineCount) + shift,
+            ),
             role: ElementRole.augmentationDot,
             size: metrics.glyphSize(dot),
             aboveOrigin: metrics.glyphTop(dot),
@@ -1727,7 +1741,9 @@ class StaffContentBuilder {
           glyph: glyph,
           origin: Offset(
             restX,
-            above ? _geometry.lineY(lineCount) - 1.5 : _geometry.lineY(1) + 1.5,
+            above
+                ? _geometry.lineY(lineCount) - 1.5 + math.min(0, shift)
+                : _geometry.lineY(1) + 1.5 + math.max(0, shift),
           ),
           role: ElementRole.fermata,
           size: metrics.glyphSize(glyph),
@@ -1738,6 +1754,130 @@ class StaffContentBuilder {
       );
     }
   }
+
+  /// How far down [rest] is moved to stand clear of the other voices of the
+  /// staff, given the [box] it has when it is alone there.
+  ///
+  /// The rests of the upper voice are moved up and those of the lowest down,
+  /// away from the music between them, by whole staff spaces, which keeps a
+  /// rest on the lines the way it is drawn to stand on them. One of a voice in
+  /// the middle stays between the two around it.
+  double _shiftClearOfVoices(Rest rest, StaffMeasure entry, Rect box) {
+    final voices = {
+      for (final event in entry.measure.eventsOnStaff(staffNumber))
+        if ((event is Chord && event.isPrinted) ||
+            (event is Rest && event.printObject))
+          event.voice,
+    }.toList()..sort();
+    if (voices.length < 2) return 0;
+
+    // A whole-measure rest stands for the measure and not for a moment of it,
+    // so it keeps clear of the notes to either side as well.
+    final reach = rest.isMeasureRest ? 2.0 : 0.1;
+    final others = [
+      for (final event in entry.measure.eventsOnStaff(staffNumber))
+        if (event.voice != rest.voice) event,
+    ];
+    // A beam slopes, and the box around a steep one covers much of a staff, so
+    // only the stretch over or under the rest is in its way.
+    Rect beamAlongRest(BeamElement beam) {
+      final Offset(dx: from, dy: start) = beam.left;
+      final Offset(dx: to, dy: end) = beam.right;
+      double centreAt(double x) =>
+          to == from ? start : start + (end - start) * (x - from) / (to - from);
+      final left = (box.left - reach).clamp(from, to);
+      final right = (box.right + reach).clamp(from, to);
+      return Rect.fromPoints(
+        Offset(left, centreAt(left)),
+        Offset(right, centreAt(right)),
+      ).inflate(beam.thickness / 2);
+    }
+
+    final voiceOf = Map<Object, int>.identity()
+      ..addEntries([for (final event in others) MapEntry(event, event.voice)]);
+    final obstacles =
+        [
+              for (final element in _elements)
+                if (element.role != ElementRole.ledgerLine)
+                  if (voiceOf[element.owner] case final voice?)
+                    if (element is! BeamElement)
+                      (voice: voice, box: element.bounds)
+                    else
+                      (voice: voice, box: beamAlongRest(element)),
+              // The stems of beamed notes are only drawn with their beam,
+              // which may still be to come.
+              for (final event in others)
+                if (_placements[event] case final placement?
+                    when placement.chord.isBeamed)
+                  (
+                    voice: event.voice,
+                    box: Rect.fromLTRB(
+                      placement.stemX - 0.1,
+                      math.min(placement.topY, placement.stemEndY),
+                      placement.stemX + 0.1,
+                      math.max(placement.bottomY, placement.stemEndY),
+                    ),
+                  ),
+            ]
+            .where(
+              (other) =>
+                  other.box.right > box.left - reach &&
+                  other.box.left < box.right + reach,
+            )
+            .toList();
+
+    // Between a voice above and one below, a rest is written in the middle of
+    // what they leave, however little that is: put on the far side of either
+    // it would be read as a rest of that voice.
+    final above = [
+      for (final other in obstacles)
+        if (other.voice < rest.voice) other.box.bottom,
+    ];
+    final below = [
+      for (final other in obstacles)
+        if (other.voice > rest.voice) other.box.top,
+    ];
+    if (above.isNotEmpty && below.isNotEmpty) {
+      final ceiling = above.reduce(math.max);
+      final floor = below.reduce(math.min);
+      if (box.top >= ceiling + 0.2 && box.bottom <= floor - 0.2) return 0;
+      if (floor - ceiling > box.height * 0.75) {
+        final shift = (ceiling + floor) / 2 - box.center.dy;
+        // Whole and half rests need a line to hang from or lie on.
+        return rest.isMeasureRest ||
+                rest.rhythm.type.index <= NoteType.half.index
+            ? shift.roundToDouble()
+            : (shift * 2).round() / 2;
+      }
+    }
+
+    // Otherwise it goes to its own side of the voice it meets, and to either
+    // side where the voices around it leave no room between them.
+    final hasRoomAbove = above.isEmpty;
+    final hasRoomBelow = below.isEmpty;
+    final mayRise = hasRoomAbove || !hasRoomBelow;
+    final mayDrop = hasRoomBelow || !hasRoomAbove;
+    bool isFree(int spaces) {
+      final moved = box.translate(0, spaces.toDouble());
+      return obstacles.every(
+        (other) =>
+            (mayDrop && other.box.bottom + _airAroundRest <= moved.top) ||
+            (mayRise && other.box.top - _airAroundRest >= moved.bottom),
+      );
+    }
+
+    for (var spaces = 0; spaces < _farthestRestShift; spaces++) {
+      if (mayDrop && isFree(spaces)) return spaces.toDouble();
+      if (mayRise && isFree(-spaces)) return -spaces.toDouble();
+    }
+    return 0;
+  }
+
+  /// The white kept between a rest and the notes of the voice it gives way to.
+  static const double _airAroundRest = 0.75;
+
+  /// How many staff spaces a rest is moved at most.
+  static const int _farthestRestShift = 20;
 
   /// Draws the bar that stands for [length] measures of rest, across the
   /// measure of [entry], with the count over it.
@@ -2915,7 +3055,22 @@ class StaffContentBuilder {
       final rawSlope = span == 0 ? 0.0 : (lastOuter - firstOuter) / span;
       final slope = rawSlope.clamp(-0.25, 0.25);
 
-      final baseLength = style.stemLength * first.scale;
+      // Grace notes are drawn small, and so are the beams across them: at
+      // full weight three beams over a run of 32nd graces are a black smear
+      // wider than the noteheads under them.
+      final thickness = style.lines.beamThickness * first.scale;
+      final gap = style.lines.beamSpacing * first.scale;
+      final maxLevel = run
+          .map((chord) => chord.rhythm.type.flagCount)
+          .fold(0, (a, b) => a > b ? a : b);
+
+      // Beams are stacked from the end of the stem towards the note, and the
+      // length of a stem is reckoned for the two of a sixteenth. Every beam
+      // past those lengthens it by what the beam takes, or a run of
+      // thirty-seconds has its beams on its noteheads and no stem to be seen.
+      final forInnerBeams = math.max(0, maxLevel - 2) * (thickness + gap);
+
+      final baseLength = style.stemLength * first.scale + forInnerBeams;
       var beamY = stemUp ? firstOuter - baseLength : firstOuter + baseLength;
 
       // Push the beam far enough out that no stem in the run gets shorter than
@@ -2924,19 +3079,11 @@ class StaffContentBuilder {
         final atX = beamY + slope * (placement.stemX - first.stemX);
         final outer = stemUp ? placement.topY : placement.bottomY;
         final length = stemUp ? outer - atX : atX - outer;
-        final shortfall = style.minimumStemLength * placement.scale - length;
+        final shortfall =
+            style.minimumStemLength * placement.scale + forInnerBeams - length;
         if (shortfall > 0) beamY += stemUp ? -shortfall : shortfall;
       }
 
-      // Grace notes are drawn small, and so are the beams across them: at
-      // full weight three beams over a run of 32nd graces are a black smear
-      // wider than the noteheads under them.
-      final thickness = style.lines.beamThickness * first.scale;
-      final gap = style.lines.beamSpacing * first.scale;
-
-      final maxLevel = run
-          .map((chord) => chord.rhythm.type.flagCount)
-          .fold(0, (a, b) => a > b ? a : b);
       // How deep the stack of beams is, from the outermost to the one nearest
       // the notes.
       final depth = (maxLevel - 1) * (thickness + gap) + thickness;
@@ -2945,28 +3092,29 @@ class StaffContentBuilder {
       // them, and they are drawn one outside the other. Left at the same
       // distance from their own notes, two runs a third apart come out with
       // their beams touching and their stems on the same line.
+      double beamYAt(double x) => beamY + slope * (x - first.stemX);
       final own = {for (final chord in run) chord};
-      for (final element in _elements) {
-        if (own.contains(element.owner)) continue;
-        switch (element.role) {
-          case ElementRole.staffLine ||
-              ElementRole.ledgerLine ||
-              ElementRole.tuplet:
-            continue;
-          default:
-        }
-        for (final point in _outlineOf(element)) {
-          if (point.x < first.stemX - 0.1 || point.x > last.stemX + 0.1) {
-            continue;
-          }
-          final top = stemUp ? beamY - thickness / 2 : beamY - depth;
-          final bottom = stemUp ? beamY + depth : beamY + thickness / 2;
+      final obstacles = [
+        for (final element in _elements)
+          if (!own.contains(element.owner) && _beamClears(element.role))
+            for (final point in _outlineOf(element))
+              if (point.x >= first.stemX - 0.1 && point.x <= last.stemX + 0.1)
+                point,
+      ];
+      // Moved past one mark, the beam may have come to lie on another it was
+      // clear of before. It only ever moves outwards, so this comes to an end.
+      var moved = true;
+      while (moved) {
+        moved = false;
+        for (final point in obstacles) {
+          final y = beamYAt(point.x);
+          final top = stemUp ? y - thickness / 2 : y - depth;
+          final bottom = stemUp ? y + depth : y + thickness / 2;
           if (point.bottom < top || point.top > bottom) continue;
           beamY += stemUp ? point.top - 0.3 - bottom : point.bottom + 0.3 - top;
+          moved = true;
         }
       }
-
-      double beamYAt(double x) => beamY + slope * (x - first.stemX);
 
       for (final placement in placements) {
         final endY = beamYAt(placement.stemX);
@@ -3071,6 +3219,22 @@ class StaffContentBuilder {
       }
     }
   }
+
+  /// Whether a beam has to be drawn clear of a mark of another voice, rather
+  /// than across it.
+  ///
+  /// The stem and the flag of the other voice are no reason to move: a beam
+  /// crosses a stem without either being misread. Kept clear of the stem of a
+  /// bass note below, a middle voice had its own drawn out to twice their
+  /// length.
+  static bool _beamClears(ElementRole role) => switch (role) {
+    ElementRole.staffLine ||
+    ElementRole.ledgerLine ||
+    ElementRole.stem ||
+    ElementRole.flag ||
+    ElementRole.tuplet => false,
+    _ => true,
+  };
 
   /// Draws a plain stem for a note that claims a beam but ended up in no run,
   /// which happens when a file's beaming is inconsistent or a run is cut off by
@@ -3205,6 +3369,15 @@ class StaffContentBuilder {
   /// it holds rather than being squeezed out of existence.
   double get _continuedFromX {
     if (_musicStart.isEmpty) return 0;
+    // Past the repeat the system opens with, too, which stands after them.
+    final opening = _entries.first;
+    final barline = opening.measure.leftBarline;
+    final barlineRight = opening.slot.openingBarlineRight;
+    if (barline != null &&
+        barlineRight != null &&
+        !BarlineMetrics.isPlain(barline)) {
+      return barlineRight + style.articulationGap;
+    }
     final music = _musicStart[_musicStart.keys.reduce(math.min)]!;
     var edge = 0.0;
     for (final element in _elements) {
@@ -3220,6 +3393,25 @@ class StaffContentBuilder {
     return edge == 0 ? 0 : edge + style.articulationGap;
   }
 
+  /// Whether the outside of the voices is above the notes [curve] joins, or
+  /// nothing when neither of them shares its staff with another voice.
+  ///
+  /// Two voices on a staff have their stems turned away from each other, and
+  /// a curve bowed away from the stems of its own voice is drawn through the
+  /// notes of the other. It goes on the side of the stems instead. The end
+  /// that shares its staff decides for one that does not, so that a curve
+  /// broken over two systems is bowed the same way on both.
+  bool? _isOutsideAbove(Spanner curve) {
+    for (final event in [curve.start, curve.end]) {
+      if (event is! Chord || !spanners.sharesStaff(event)) continue;
+      final placement = _placements[event];
+      if (placement != null) return placement.stemUp;
+      if (event.stem == StemDirection.up) return true;
+      if (event.stem == StemDirection.down) return false;
+    }
+    return null;
+  }
+
   void _drawTie(Tie tie, _ChordPlacement? start, _ChordPlacement? end) {
     final anchor = start ?? end!;
     final above = switch (tie.placement) {
@@ -3228,7 +3420,7 @@ class StaffContentBuilder {
       null => switch (tie.orientation) {
         LineOrientation.over => true,
         LineOrientation.under => false,
-        LineOrientation.auto => !anchor.stemUp,
+        LineOrientation.auto => _isOutsideAbove(tie) ?? !anchor.stemUp,
       },
     };
     final startNote = start == null
@@ -3260,8 +3452,12 @@ class StaffContentBuilder {
 
   void _drawSlur(Slur slur, _ChordPlacement? start, _ChordPlacement? end) {
     final anchor = start ?? end!;
+    final decorates =
+        (slur.start is Chord && (slur.start as Chord).isGrace) ||
+        (slur.end is Chord && (slur.end as Chord).isGrace);
     // The side the file asked for, if it asked. Engraved music puts a slur
-    // opposite the stems of the voice it belongs to, but a file that has
+    // opposite the stems of a voice that has the staff to itself, and outside
+    // the voices where there are several, but a file that has
     // already made that decision has usually made it for a reason this cannot
     // see — a second voice on the staff, a phrase reaching over another.
     var above = switch (slur.placement) {
@@ -3270,7 +3466,8 @@ class StaffContentBuilder {
       null => switch (slur.orientation) {
         LineOrientation.over => true,
         LineOrientation.under => false,
-        LineOrientation.auto => !anchor.stemUp,
+        LineOrientation.auto =>
+          (decorates ? null : _isOutsideAbove(slur)) ?? !anchor.stemUp,
       },
     };
     final fromX = start != null
@@ -3286,9 +3483,6 @@ class StaffContentBuilder {
     // down past the beam and back up again, across everything between, so a
     // slur onto a grace note is written between the two nearest noteheads
     // instead — which is where an engraver draws it.
-    final decorates =
-        (slur.start is Chord && (slur.start as Chord).isGrace) ||
-        (slur.end is Chord && (slur.end as Chord).isGrace);
     double? middleOf(_ChordPlacement? placement) =>
         placement == null ? null : (placement.topY + placement.bottomY) / 2;
 
@@ -3883,6 +4077,16 @@ class _PendingDirection {
 
   final Direction direction;
   final double x;
+}
+
+class _PendingRest {
+  _PendingRest(this.rest, this.x, this.entry);
+
+  final Rest rest;
+
+  /// x of the moment it is written at.
+  final double x;
+  final StaffMeasure entry;
 }
 
 class _PendingChord {

@@ -66,6 +66,7 @@ class MeasureSlot {
     required this.musicLeft,
     required this.musicRight,
     required this.columnPositions,
+    this.openingBarlineRight,
   });
 
   /// Index of this measure within each part.
@@ -82,6 +83,11 @@ class MeasureSlot {
   /// x where the notes end, before the gap and the barline that close the
   /// measure.
   final double musicRight;
+
+  /// x where the barline that opens the measure ends, when the measure begins
+  /// a system. The clef and the key reprinted there are read before it, so it
+  /// stands after them instead of on the left edge of the measure.
+  final double? openingBarlineRight;
 
   /// x of each rhythmic position in the measure, shared by every part.
   final Map<Fraction, double> columnPositions;

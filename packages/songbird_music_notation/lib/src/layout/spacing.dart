@@ -236,6 +236,24 @@ class SpacingEngine {
       }
     }
 
+    // A chord symbol may stand where nobody plays: the chords of an
+    // accompaniment over a held note, or over a measure of rest. It needs a
+    // place of its own then, or every one of them is written over the note
+    // before it, on top of each other.
+    for (final part in score.parts) {
+      if (index >= part.measures.length) continue;
+      final measure = part.measures[index];
+      for (final harmony in measure.events.whereType<Harmony>()) {
+        // One written after the last note has nothing sounding under it, and
+        // stays with that note.
+        if (harmony.position >= measure.writtenDuration) continue;
+        columns.putIfAbsent(
+          harmony.position,
+          () => SpacingColumn(harmony.position),
+        );
+      }
+    }
+
     for (final entry in graceWidth.entries) {
       final column = columns[entry.key.$3];
       if (column == null) continue;

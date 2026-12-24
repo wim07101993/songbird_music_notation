@@ -350,9 +350,23 @@ class _PartWriter {
           case final model.Rest rest:
             items.add(dom.MusicDataItem(note: _writeRest(rest)));
           case final model.Direction direction:
-            items.add(dom.MusicDataItem(direction: _writeDirection(direction)));
+            items.add(
+              dom.MusicDataItem(
+                direction: _writeDirection(
+                  direction,
+                  offset: _offsetFrom(cursor, event),
+                ),
+              ),
+            );
           case final model.Harmony harmony:
-            items.add(dom.MusicDataItem(harmony: _writeHarmony(harmony)));
+            items.add(
+              dom.MusicDataItem(
+                harmony: _writeHarmony(
+                  harmony,
+                  offset: _offsetFrom(cursor, event),
+                ),
+              ),
+            );
           default:
             continue;
         }
@@ -388,6 +402,13 @@ class _PartWriter {
       width: measure.width,
     );
   }
+
+  /// How far before [cursor] a mark belongs that stands over the middle of the
+  /// note or rest just written, or nothing for one that stands at the cursor.
+  dom.Offset? _offsetFrom(model.Fraction cursor, model.MusicalEvent event) =>
+      event.position < cursor
+      ? dom.Offset(value: _divisions(event.position - cursor))
+      : null;
 
   /// The events of a measure split by staff and voice, in the order they
   /// should be written.
@@ -958,7 +979,10 @@ class _PartWriter {
 
   // ---------------------------------------------------------------- harmony
 
-  dom.Harmony _writeHarmony(model.Harmony harmony) => dom.Harmony(
+  dom.Harmony _writeHarmony(
+    model.Harmony harmony, {
+    required dom.Offset? offset,
+  }) => dom.Harmony(
     items: [
       dom.HarmonyItem(
         root: dom.Root(
@@ -986,12 +1010,17 @@ class _PartWriter {
                 : dom.HarmonyAlter(value: harmony.bass!.alter),
           ),
         ),
+      if (offset != null) dom.HarmonyItem(offset: offset),
     ],
   );
 
   // ------------------------------------------------------------- directions
 
-  dom.Direction _writeDirection(model.Direction direction) => dom.Direction(
+  dom.Direction _writeDirection(
+    model.Direction direction, {
+    required dom.Offset? offset,
+  }) => dom.Direction(
+    offset: offset,
     placement: direction.placement == model.Placement.above
         ? dom.AboveBelow.above
         : dom.AboveBelow.below,

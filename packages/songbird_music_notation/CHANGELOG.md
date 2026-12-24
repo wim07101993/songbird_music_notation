@@ -6,6 +6,29 @@
   every part.
 - A part is named in full in the first system it is in, which with parts left
   out is not always the first system of the score.
+- A chord symbol where no note begins has a place of its own, instead of being
+  written over the note before it and whatever chord is there.
+- Slurs and ties of voices that share a staff are bowed away from each other,
+  on the side of their stems, unless the file says otherwise. They used to be
+  drawn through the other voice.
+- A repeat that opens a system stands after the clef, key and time signature
+  instead of in front of them.
+- A closing repeat followed by an opening one is drawn as one sign, sharing
+  the thick stroke.
+- The stems under three beams or more are lengthened for the extra beams, so
+  that the beams no longer reach the noteheads.
+- A beam crosses the stem of another voice instead of being moved past the end
+  of it, which drew the stems of a middle voice out to twice their length. It
+  is not moved past a rest of another voice either: the rest is written on the
+  far side of the beam.
+- Where voices share a staff, the rests of the upper voice are moved up out of
+  the way of the notes and those of the lowest down, with white between them.
+  They were all moved down, and could touch the notehead above. A rest of a
+  voice in the middle stays between the voices around it. A whole-measure rest
+  keeps clear of the notes it is drawn between, and the dots of a rest move
+  along with it. A whole or half rest off the staff has the piece of line it
+  belongs to.
+- New `MeasureSlot.openingBarlineRight`.
 
 ## 0.2.0
 
