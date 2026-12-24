@@ -296,14 +296,14 @@ class LayoutEngine {
     SpacingEngine spacing,
   ) {
     var widest = 0.0;
-    // A system can begin on a measure that opens with a repeat, and the clef
-    // reprinted after it has to start beyond the barline. Left out of the
-    // reservation, the first notes of the system were placed over the key.
+    // A system can begin on a measure that opens with a repeat, which stands
+    // between the clef and key reprinted there and the first notes. Left out
+    // of the reservation, those notes were placed over it.
     var barline = 0.0;
     for (final part in score.parts) {
       if (index >= part.measures.length) continue;
       final left = part.measures[index].leftBarline;
-      if (left == null) continue;
+      if (left == null || BarlineMetrics.isPlain(left)) continue;
       barline = math.max(
         barline,
         BarlineMetrics.of(left, style, metrics).width,
@@ -333,7 +333,8 @@ class LayoutEngine {
         widest = math.max(widest, width);
       }
     }
-    return widest == 0 ? 0 : widest + barline;
+    if (widest == 0) return 0;
+    return barline == 0 ? widest : widest + barline + style.measureLeftPadding;
   }
 
   /// Where the right edge of a brace sits, just clear of the system's line.
@@ -510,6 +511,9 @@ class LayoutEngine {
           musicLeft: x + leading,
           musicRight: x + measureWidth - plan.barlineReserve,
           columnPositions: positions,
+          openingBarlineRight: plan.index == range.start
+              ? x + leading - plan.headExtent - style.measureLeftPadding
+              : null,
         ),
       );
       x += measureWidth;
@@ -825,8 +829,12 @@ class LayoutEngine {
             );
             connect(
               opening,
-              slot.left +
-                  BarlineMetrics.separationBefore(part, slot.index, style),
+              BarlineMetrics.leftEdgeOfOpeningBarline(
+                part,
+                slot,
+                style,
+                metrics,
+              ),
             );
           }
 
