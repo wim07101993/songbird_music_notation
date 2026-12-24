@@ -321,8 +321,13 @@ class _PartReader {
   /// the measure has been read out.
   final Map<String, model.MusicalEvent> _pendingEnds = {};
 
-  /// Noteheads waiting to be tied to, keyed by voice and sounding pitch.
-  final Map<String, _PendingTie> _pendingTies = {};
+  /// Noteheads waiting to be tied to, in the order they were read.
+  final List<_PendingTie> _pendingTies = [];
+
+  /// Noteheads a tie ends at that no tie had been started for when they were
+  /// read. Like [_pendingEnds], they wait until the measure has been read out:
+  /// the tie may start in a voice written further down.
+  final List<_PendingTieEnd> _pendingTieEnds = [];
 
   void read(dom.ScorePartwisePart source) {
     for (final domMeasure in source.measure) {
@@ -959,9 +964,10 @@ class _PartReader {
 
   /// Records a tie start, or joins one that is already open.
   ///
-  /// Ties are matched on sounding pitch within a voice, which is what a reader
-  /// does: the tie from a middle C goes to the next middle C in the same line,
-  /// not to whatever note happens to come next.
+  /// A tie holds a pitch on, so it goes to the note of that pitch that begins
+  /// where the tied one ends. That is usually in the same voice, but need not
+  /// be: a chord in a measure of one voice is held on by the lower voice of
+  /// the next when a second one enters there.
   void _registerTies(
     model.Chord chord,
     model.Note note,
@@ -970,7 +976,6 @@ class _PartReader {
   ) {
     final pitch = note.pitch;
     if (pitch == null) return;
-    final key = '$voice:${pitch.midiNumber}';
 
     final startsTie =
         note.tie == model.TieState.start ||
@@ -991,42 +996,90 @@ class _PartReader {
     final starting = tied
         .where((tied) => tied.type == dom.TiedType.start)
         .firstOrNull;
+    final measureIndex = part.measures.length;
 
     if (stopsTie) {
-      final open = _pendingTies.remove(key);
-      if (open != null) {
-        open.note.tied = drawsTie || open.drawsTie;
-        note.tied = open.note.tied;
-        part.spanners.add(
-          model.Tie(
-            start: open.chord,
-            end: chord,
-            startNoteIndex: open.chord.notes.indexOf(open.note),
-            endNoteIndex: chord.notes.indexOf(note),
-            // Which way the file bowed it, taken from either end: the side is
-            // usually written on the note the tie starts from, but a file is
-            // free to write it on the one it ends at.
-            orientation: _orientation(
-              open.orientation ?? stopping?.orientation,
-            ),
-            placement: _placement(open.placement ?? stopping?.placement),
-            lineStyle: _lineStyle(open.lineType ?? stopping?.lineType),
-          ),
-        );
-      } else {
-        warnings.add('a tie ends on $pitch without starting');
-      }
-    }
-    if (startsTie) {
-      _pendingTies[key] = _PendingTie(
+      final end = _PendingTieEnd(
         chord,
         note,
         drawsTie,
+        voice: voice,
+        measureIndex: measureIndex,
+        element: stopping,
+      );
+      final open = _openTieFor(end);
+      if (open == null) {
+        _pendingTieEnds.add(end);
+      } else {
+        _pendingTies.remove(open);
+        _addTie(open, end);
+      }
+    }
+    if (startsTie) {
+      final open = _PendingTie(
+        chord,
+        note,
+        drawsTie,
+        voice: voice,
+        measureIndex: measureIndex,
         orientation: starting?.orientation,
         placement: starting?.placement,
         lineType: starting?.lineType,
       );
+      final end = _pendingTieEnds.where((end) => open.reaches(end)).firstOrNull;
+      if (end == null) {
+        // A tie of this voice and pitch still open was never ended.
+        _pendingTies.removeWhere(
+          (other) =>
+              other.voice == voice &&
+              other.note.pitch!.midiNumber == pitch.midiNumber,
+        );
+        _pendingTies.add(open);
+      } else {
+        _pendingTieEnds.remove(end);
+        _addTie(open, end);
+      }
     }
+  }
+
+  /// The open tie that [end] is the other end of, if there is one.
+  ///
+  /// One that [end] takes over from without a gap comes first, and of those
+  /// the one in its own voice. Failing that, a tie left open in its own voice
+  /// is taken however far back it started.
+  _PendingTie? _openTieFor(_PendingTieEnd end) {
+    _PendingTie? touching;
+    _PendingTie? sameVoice;
+    for (final open in _pendingTies) {
+      if (open.note.pitch!.midiNumber != end.note.pitch!.midiNumber) continue;
+      final isSameVoice = open.voice == end.voice;
+      if (isSameVoice) sameVoice = open;
+      if (open.reaches(end) && (touching == null || isSameVoice)) {
+        touching = open;
+      }
+    }
+    return touching ?? sameVoice;
+  }
+
+  void _addTie(_PendingTie open, _PendingTieEnd end) {
+    open.note.tied = end.drawsTie || open.drawsTie;
+    end.note.tied = open.note.tied;
+    part.spanners.add(
+      model.Tie(
+        start: open.chord,
+        end: end.chord,
+        startNoteIndex: open.chord.notes.indexOf(open.note),
+        endNoteIndex: end.chord.notes.indexOf(end.note),
+        // Which way the file bowed it, taken from either end: the side is
+        // usually written on the note the tie starts from, but a file is
+        // free to write it on the one it ends at.
+        orientation: _orientation(
+          open.orientation ?? end.element?.orientation,
+        ),
+        placement: _placement(open.placement ?? end.element?.placement),
+        lineStyle: _lineStyle(open.lineType ?? end.element?.lineType),
+      ),
+    );
   }
 
   void _handleSpanner({
@@ -1095,6 +1148,10 @@ class _PartReader {
       warnings.add('a ${key.split(':').first} ends without starting');
     }
     _pendingEnds.clear();
+    for (final end in _pendingTieEnds) {
+      warnings.add('a tie ends on ${end.note.pitch} without starting');
+    }
+    _pendingTieEnds.clear();
   }
 
   void _finishSpanners() {
@@ -1102,7 +1159,7 @@ class _PartReader {
       warnings.add('${entry.key.split(':').first} starts but never ends');
     }
     _pending.clear();
-    for (final open in _pendingTies.values) {
+    for (final open in _pendingTies) {
       warnings.add('a tie starts on ${open.note.pitch} but never ends');
       open.note.tie = model.TieState.none;
     }
@@ -1125,10 +1182,12 @@ class _PartReader {
     dom.Root? root;
     dom.Kind? kind;
     dom.Bass? bass;
+    dom.Offset? offset;
     for (final item in harmony.items) {
       root ??= item.root;
       kind ??= item.kind;
       bass ??= item.bass;
+      offset ??= item.offset;
     }
     if (root == null) {
       warnings.add('a chord symbol without a root was left out');
@@ -1138,8 +1197,15 @@ class _PartReader {
     model.Pitch pitchOf(dom.Step step, double? alter) =>
         model.Pitch(_step(step), 4, alter: alter ?? 0);
 
+    // Where the symbol stands is counted from where it is written: a file puts
+    // the chords over a whole-measure rest after the rest, each with how far
+    // back from there it belongs.
+    var position = at;
+    if (offset != null) position = position + _duration(offset.value);
+    if (position.isNegative) position = model.Fraction.zero;
+
     return model.Harmony(
-      position: at,
+      position: position,
       staff:
           harmony.items
               .map((item) => item.staff)
@@ -1505,6 +1571,8 @@ class _PendingTie {
     this.chord,
     this.note,
     this.drawsTie, {
+    required this.voice,
+    required this.measureIndex,
     this.orientation,
     this.placement,
     this.lineType,
@@ -1513,6 +1581,8 @@ class _PendingTie {
   final model.Chord chord;
   final model.Note note;
   final bool drawsTie;
+  final int voice;
+  final int measureIndex;
 
   /// Which way the file bowed the tie, written on the note it starts from.
   final dom.OverUnder? orientation;
@@ -1520,6 +1590,40 @@ class _PendingTie {
 
   /// Whether the file drew it whole or broken, written there too.
   final dom.LineType? lineType;
+
+  /// Whether [end] is the same pitch, sounding on from where this one stops.
+  ///
+  /// The start of the next measure counts as where a note of this one stops:
+  /// a tied note that did not last until the barline would have been followed
+  /// by the note it is tied to.
+  bool reaches(_PendingTieEnd end) {
+    if (note.pitch!.midiNumber != end.note.pitch!.midiNumber) return false;
+    if (end.measureIndex == measureIndex) {
+      return end.chord.position == chord.position + chord.duration;
+    }
+    return end.measureIndex == measureIndex + 1 && end.chord.position.isZero;
+  }
+}
+
+/// The notehead a tie ends at.
+class _PendingTieEnd {
+  _PendingTieEnd(
+    this.chord,
+    this.note,
+    this.drawsTie, {
+    required this.voice,
+    required this.measureIndex,
+    required this.element,
+  });
+
+  final model.Chord chord;
+  final model.Note note;
+  final bool drawsTie;
+  final int voice;
+  final int measureIndex;
+
+  /// The `<tied>` it ends with, for what the file wrote on this end.
+  final dom.Tied? element;
 }
 
 // ------------------------------------------------------------- enum mapping

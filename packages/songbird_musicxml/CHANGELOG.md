@@ -1,3 +1,13 @@
+## Unreleased
+
+- The `<offset>` of a `<harmony>` is read, so the chords a file writes after a
+  whole-measure rest stand over it where they belong instead of all at its
+  end.
+- A chord symbol or direction over the middle of a note or rest is written
+  with its `<offset>`, where it used to move to the end of that note.
+- A tie is followed into another voice when that is where the note is held on.
+  It used to be dropped, or joined to a later note of the same pitch.
+
 ## 0.2.0
 
 - Read and written: the `size` of a note's `<type>`, `parentheses` on a
