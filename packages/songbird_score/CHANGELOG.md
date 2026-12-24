@@ -1,3 +1,7 @@
+## 0.2.1
+
+- No functional change; released alongside the other packages.
+
 ## 0.2.0
 
 - `Note` carries `fingering`, `pluck`, `harmonic` and `parentheses`, and

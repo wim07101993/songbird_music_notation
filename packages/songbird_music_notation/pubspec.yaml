@@ -3,7 +3,7 @@ description: >-
   Renders and edits music notation in Flutter: a staff layout engine, a
   SMuFL-based painter, and widgets for viewing, zooming, transposing and
   editing a score.
-version: 0.2.0
+version: 0.2.1
 repository: https://github.com/wim07101993/songbird_music_notation
 
 environment:
@@ -16,11 +16,11 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.14.0
-  songbird_score: ^0.2.0
-  songbird_smufl: ^0.2.0
+  songbird_score: ^0.2.1
+  songbird_smufl: ^0.2.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   lint: ^2.14.0
-  songbird_musicxml: ^0.2.0
+  songbird_musicxml: ^0.2.1

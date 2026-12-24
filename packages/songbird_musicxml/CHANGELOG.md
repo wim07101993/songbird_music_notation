@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.1
 
 - The `<offset>` of a `<harmony>` is read, so the chords a file writes after a
   whole-measure rest stand over it where they belong instead of all at its

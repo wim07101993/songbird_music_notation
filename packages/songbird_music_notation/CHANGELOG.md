@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.1
 
 - New `EngravingStyle.hideEmptyParts`: a part is left out of the systems in
   which it has nothing but rests. Off by default. A part with a chord symbol

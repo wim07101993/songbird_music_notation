@@ -14,9 +14,9 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.14.0
-  songbird_music_notation: ^0.2.0
-  songbird_musicxml: ^0.2.0
-  songbird_score: ^0.2.0
+  songbird_music_notation: ^0.2.1
+  songbird_musicxml: ^0.2.1
+  songbird_score: ^0.2.1
 
 dev_dependencies:
   flutter_test:
