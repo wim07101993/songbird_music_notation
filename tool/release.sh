@@ -7,7 +7,8 @@
 #
 # Write each package's `## <version>` section in its CHANGELOG.md first; the
 # script refuses to release without one. Those changelog edits are the only
-# changes it lets the working tree have.
+# changes it lets the working tree have. It also refuses to release a package
+# without one it depends on that has changed since that one's own last release.
 #
 # The script sets the version in each pubspec, makes everything in the
 # workspace that depends on a released package ask for that version of it,
@@ -104,6 +105,23 @@ for package in "${packages[@]}"; do
     fail "could not ask pub.dev which versions of $package exist"
   ! grep -qxF "$version" <<<"$published" ||
     fail "$package $version is already on pub.dev"
+
+  # A package that is left out of this release is used as pub.dev has it. If
+  # it has changed since, this package may call what only the repository has,
+  # and is then published unable to compile against what it asks for. Nothing
+  # else notices: the pub score check takes each package's siblings from the
+  # repository.
+  for sibling in "${all_packages[@]}"; do
+    [[ " ${packages[*]} " != *" $sibling "* ]] || continue
+    awk -v name="$sibling" '
+      /^[^ #]/ { listed = ($0 ~ /^dependencies:/) }
+      listed && $0 ~ "^  " name ":" { found = 1 }
+      END { exit !found }
+    ' "$dir/pubspec.yaml" || continue
+    last_release="$sibling-v$(sed -n 's/^version: *//p' "packages/$sibling/pubspec.yaml")"
+    git diff --quiet "refs/tags/$last_release" HEAD -- "packages/$sibling/lib" ||
+      fail "$package depends on $sibling, which has changed since $last_release: release it as well"
+  done
 done
 
 # ------------------------------------------------------- local release commit
