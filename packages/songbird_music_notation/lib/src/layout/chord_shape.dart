@@ -106,6 +106,8 @@ class ChordShape {
         chord.rhythm.dots == other.rhythm.dots &&
         chord.isCueSized == other.isCueSized &&
         type.hasStem &&
+        chord.printStem &&
+        other.printStem &&
         myStem != theirStem;
 
     var touching = false;

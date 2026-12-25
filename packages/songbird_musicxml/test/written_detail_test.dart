@@ -328,6 +328,45 @@ void main() {
     ]);
   });
 
+  test('a note under an 8va gets its accidental from where it is written', () {
+    // F sharp on the top line, then under the line an F natural that sounds
+    // an octave higher and is written on that same top line. The file leaves
+    // the accidentals to the reader, and read as two notes an octave apart
+    // the second was given none: it was printed as another F sharp.
+    String quarter(int octave, {bool sharp = false}) =>
+        '<note><pitch><step>F</step>${sharp ? '<alter>1</alter>' : ''}'
+        '<octave>$octave</octave></pitch>'
+        '<duration>1</duration><voice>1</voice><type>quarter</type></note>';
+    String octaveShift(String type) =>
+        '''
+<direction placement="above"><direction-type>
+  <octave-shift type="$type" size="8" number="1"/>
+</direction-type></direction>
+''';
+    final measure = read('''
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions>
+        <time><beats>2</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      ${quarter(5, sharp: true)}
+      ${octaveShift('down')}${quarter(6)}${octaveShift('stop')}
+    </measure>
+  </part>
+</score-partwise>
+''').parts.single.measures.single;
+    expect(
+      [
+        for (final chord in measure.events.whereType<model.Chord>())
+          chord.notes.single.accidental?.type,
+      ],
+      [model.AccidentalType.sharp, model.AccidentalType.natural],
+    );
+  });
+
   test('the showcase keeps every one of its cases through a file', () {
     /// Everything this file is about, for each note and direction of
     /// [score], in the order it is written.

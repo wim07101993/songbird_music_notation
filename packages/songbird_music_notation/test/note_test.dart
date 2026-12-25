@@ -1,6 +1,8 @@
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:songbird_music_notation/songbird_music_notation.dart';
-import 'package:songbird_score/songbird_score.dart' show Accidental, Chord;
+import 'package:songbird_score/songbird_score.dart';
 import 'package:songbird_smufl/songbird_smufl.dart';
 
 import 'support/showcase.dart';
@@ -118,24 +120,24 @@ void main() {
     test('is given the room for them', () {
       // Without it the opening parenthesis of a note at the head of a
       // measure is drawn through the barline before it.
-      String measure(String notehead) =>
-          '''
+      // A measure of four notes on a page with room to spare, so that it is
+      // as wide as the notes ask for and no wider.
+      double widthOfMeasureWith(String notehead) => LayoutEngine(font: font)
+          .layout(
+            scoreOfMeasures('''
 <measure number="1">${attributesXml()}
   ${noteXml('B4', notehead: notehead)}${noteXml('B4', notehead: notehead)}
   ${noteXml('B4', notehead: notehead)}${noteXml('B4', notehead: notehead)}
 </measure>
-''';
-      double natural(String notehead) =>
-          LayoutEngine(
-                font: font,
-              )
-              .layout(scoreOfMeasures(measure(notehead)), width: 400)
-              .systems
-              .single
-              .width;
+'''),
+            width: 400,
+          )
+          .systems
+          .single
+          .width;
       expect(
-        natural('<notehead parentheses="yes">normal</notehead>'),
-        greaterThan(natural('')),
+        widthOfMeasureWith('<notehead parentheses="yes">normal</notehead>'),
+        greaterThan(widthOfMeasureWith('')),
       );
     });
   });
@@ -350,6 +352,34 @@ void main() {
     });
   });
 
+  test('how a chord is to be played is written over it', () {
+    // A down-bow, an up-bow and a snapped string: said of the note as a
+    // whole, they were read from the file and kept, and nothing was drawn.
+    String played(String how) => noteXml(
+      'A4',
+      notations: '<technical><$how/></technical>',
+    );
+    final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${played('down-bow')}${played('up-bow')}${played('snap-pizzicato')}
+  ${noteXml('A4')}
+</measure>
+''');
+    final heads = glyphsOf(staff, ElementRole.notehead);
+    final signs = glyphsOf(staff, ElementRole.technique);
+    expect(signs.map((sign) => sign.glyph), [
+      SmuflGlyphs.stringsDownBow,
+      SmuflGlyphs.stringsUpBow,
+      SmuflGlyphs.pluckedSnapPizzicatoAbove,
+    ]);
+    for (final (index, sign) in signs.indexed) {
+      final head = heads[index].bounds;
+      expect(sign.bounds.center.dx, closeTo(head.center.dx, 0.05));
+      // Over the staff, which the notes are inside.
+      expect(sign.bounds.bottom, lessThan(staff.geometry.lineY(5)));
+    }
+  });
+
   group('the finger that stops a note', () {
     String finger(String number) =>
         '<technical><fingering>$number</fingering></technical>';
@@ -445,6 +475,40 @@ void main() {
       for (final ledger in ledgers) {
         expect(number.bounds.right, lessThan(ledger.bounds.left));
       }
+    });
+
+    test('of a grace note is beside that grace note, '
+        'not before the one in front of it', () {
+      // Two grace notes on one line, the second with a sharp. Its number
+      // goes before the sharp, where the first grace note is; taken for
+      // something of the same chord, that sent the number on to the left of
+      // it, in front of the first one's own number.
+      String grace(String finger, {String sharp = ''}) =>
+          '''
+<note><grace/><pitch><step>A</step>${sharp.isEmpty ? '' : '<alter>1</alter>'}
+  <octave>4</octave></pitch><voice>1</voice><type>16th</type>$sharp
+  <notations><technical><fingering>$finger</fingering></technical></notations>
+</note>''';
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('G4')}
+  ${grace('1')}${grace('2', sharp: '<accidental>sharp</accidental>')}
+  ${noteXml('C5')}${noteXml('C5', type: 'half', duration: 8)}
+</measure>
+''');
+      final [first, second] = glyphsOf(
+        staff,
+        ElementRole.notehead,
+      ).where((head) => (head.owner! as Chord).isGrace).toList();
+      final sharp = glyphsOf(staff, ElementRole.accidental).single;
+      final [one, two] = glyphsOf(staff, ElementRole.technique);
+      expect(one.glyph, SmuflGlyphs.fingering1);
+      expect(two.glyph, SmuflGlyphs.fingering2);
+      // Number, grace note, number, sharp, grace note.
+      expect(one.bounds.right, lessThan(first.bounds.left));
+      expect(first.bounds.right, lessThan(two.bounds.left));
+      expect(two.bounds.right, lessThan(sharp.bounds.left));
+      expect(sharp.bounds.right, lessThan(second.bounds.left));
     });
 
     test('is set beside the number of the note a second below', () {
@@ -683,5 +747,243 @@ void main() {
       ),
       hasLength(3),
     );
+  });
+
+  test('a beam is drawn clear of a grace note among the notes it joins', () {
+    // The stem and the flag of another voice are no reason for a beam to
+    // move, and with them went those of the little note in its own group.
+    String beam(String state) => '<beam number="1">$state</beam>';
+    const graceNote =
+        '<note><grace/><pitch><step>E</step><octave>5</octave></pitch>'
+        '<voice>1</voice><type>eighth</type></note>';
+    final score = scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+${noteXml('G4', type: 'eighth', duration: 2, beams: beam('begin'))}
+${noteXml('A4', type: 'eighth', duration: 2, beams: beam('continue'))}
+$graceNote
+${noteXml('B4', type: 'eighth', duration: 2, beams: beam('continue'))}
+${noteXml('A4', type: 'eighth', duration: 2, beams: beam('end'))}
+${noteXml('G4', type: 'half', duration: 8)}
+</measure>''');
+    final staff = LayoutEngine(
+      font: font,
+    ).layout(score, width: 80).systems.single.staves.single;
+    final grace = score.parts.single.measures.single.events
+        .whereType<Chord>()
+        .singleWhere((chord) => chord.isGrace);
+    final beamOfGroup = staff.elements.whereType<BeamElement>().single;
+    final ofGrace = staff.elements.where(
+      (element) =>
+          identical(element.owner, grace) &&
+          (element.role == ElementRole.stem ||
+              element.role == ElementRole.flag),
+    );
+    expect(ofGrace, isNotEmpty);
+    for (final element in ofGrace) {
+      final box = element.bounds;
+      // The height of the beam where the grace note stands under it.
+      final along =
+          (box.center.dx - beamOfGroup.left.dx) /
+          (beamOfGroup.right.dx - beamOfGroup.left.dx);
+      final beamY =
+          beamOfGroup.left.dy +
+          (beamOfGroup.right.dy - beamOfGroup.left.dy) * along;
+      expect(
+        box.top,
+        greaterThan(beamY + beamOfGroup.thickness / 2),
+        reason: 'the beam runs through the ${element.role.name} of the grace',
+      );
+    }
+  });
+
+  test('a group keeps its beam when two beamed grace notes stand in it', () {
+    // The little pair has a beam of its own, which begins and ends while the
+    // beam of the group is still running. Taken for the next group of the
+    // voice, it left the notes round it with nothing to be joined by, and
+    // each of them was printed with a flag.
+    String beam(String state) => '<beam number="1">$state</beam>';
+    String graceNote(String step, String state) =>
+        '''
+<note><grace/><pitch><step>$step</step><octave>5</octave></pitch>
+  <voice>1</voice><type>16th</type>${beam(state)}</note>''';
+    final score = scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+${noteXml('G4', type: 'eighth', duration: 2, beams: beam('begin'))}
+${noteXml('A4', type: 'eighth', duration: 2, beams: beam('continue'))}
+${graceNote('D', 'begin')}${graceNote('C', 'end')}
+${noteXml('B4', type: 'eighth', duration: 2, beams: beam('continue'))}
+${noteXml('A4', type: 'eighth', duration: 2, beams: beam('end'))}
+${noteXml('G4', type: 'half', duration: 8)}
+</measure>''');
+    final staff = LayoutEngine(
+      font: font,
+    ).layout(score, width: 80).systems.single.staves.single;
+    expect(glyphsOf(staff, ElementRole.flag), isEmpty);
+    final beams = staff.elements.whereType<BeamElement>().toList();
+    expect(
+      [for (final beam in beams) (beam.owner! as Chord).isGrace],
+      unorderedEquals([true, false]),
+    );
+    final ofGroup = beams.singleWhere(
+      (beam) => !(beam.owner! as Chord).isGrace,
+    );
+    final stems = [
+      for (final element in staff.elements)
+        if (element.role == ElementRole.stem &&
+            !(element.owner! as Chord).isGrace &&
+            (element.owner! as Chord).isBeamed)
+          element.bounds.center.dx,
+    ]..sort();
+    expect(stems, hasLength(4));
+    expect(ofGroup.left.dx, closeTo(stems.first, 0.01));
+    expect(ofGroup.right.dx, closeTo(stems.last, 0.01));
+  });
+
+  test('a note written without a stem has neither stem nor flag', () {
+    // The notes of a chant, and the slashes that count the beats of a bar:
+    // the head alone is the notation. Beside them a note the file says
+    // nothing of, which has both.
+    final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('A4', type: 'eighth', duration: 2, stem: 'none')}
+  ${noteXml('A4', stem: 'none')}
+  ${noteXml('A4', type: 'eighth', duration: 2)}
+  ${noteXml('A4', type: 'half', duration: 8)}
+</measure>
+''');
+    final heads = glyphsOf(staff, ElementRole.notehead);
+    expect(heads, hasLength(4));
+    final stems = staff.elements
+        .where((element) => element.role == ElementRole.stem)
+        .toList();
+    final flags = glyphsOf(staff, ElementRole.flag);
+    expect(stems.map((stem) => stem.owner), [heads[2].owner, heads[3].owner]);
+    expect(flags.map((flag) => flag.owner), [heads[2].owner]);
+  });
+
+  test('a flag is given the same room on six lines as on five', () {
+    // The last note of the measure is on the middle of the staff and has its
+    // stem up. On six lines the middle is a space higher; room was kept for
+    // the flag of a stem down, as it would be on five, which reaches half as
+    // far, and the flag ended against the barline.
+    double whiteAfterTheFlag({required int lines, required String pitch}) {
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(2, 4)
+        ..clefs[1] = Clef.treble
+        ..staffDetails[allStaves] = StaffDetails(staffLines: lines);
+      for (var i = 0; i < 4; i++) {
+        measure.add(
+          Chord(
+            position: Fraction(i, 8),
+            rhythm: const RhythmicDuration(NoteType.eighth),
+            notes: [Note(pitch: Pitch.parse(pitch))],
+          ),
+        );
+      }
+      final staff = LayoutEngine(font: font)
+          .layout(
+            Score(
+              parts: [
+                Part(id: 'P1', name: 'Guitar')..measures.add(measure),
+              ],
+            ),
+            width: 80,
+          )
+          .systems
+          .single
+          .staves
+          .single;
+      final flags = glyphsOf(staff, ElementRole.flag);
+      expect(
+        flags.map((flag) => flag.glyph),
+        everyElement(NotationGlyphs.flag(NoteType.eighth, stemUp: true)),
+      );
+      final barline = staff.elements
+          .where((element) => element.role == ElementRole.barline)
+          .map((element) => element.bounds.left)
+          .reduce(max);
+      return barline - flags.last.bounds.right;
+    }
+
+    expect(
+      whiteAfterTheFlag(lines: 6, pitch: 'C5'),
+      closeTo(whiteAfterTheFlag(lines: 5, pitch: 'B4'), 0.01),
+    );
+  });
+
+  test('the dots of a chord with a second in it are past all of its notes', () {
+    // Under an up stem the upper note of a second is drawn to the right of
+    // it, and the dots were set from where the chord stands: through that
+    // notehead.
+    final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('F4', type: 'half', duration: 12, dots: 1)}
+  ${noteXml('G4', type: 'half', duration: 12, dots: 1, chord: true)}
+  ${noteXml('A4')}
+</measure>
+''');
+    final heads = glyphsOf(staff, ElementRole.notehead);
+    final dots = glyphsOf(staff, ElementRole.augmentationDot);
+    expect(dots, hasLength(2));
+    final acrossTheStem = heads[1].bounds;
+    expect(acrossTheStem.left, greaterThan(heads[0].bounds.left));
+    for (final dot in dots) {
+      expect(dot.bounds.left, greaterThan(acrossTheStem.right));
+      // And in room of their own, before the note that follows.
+      expect(dot.bounds.right, lessThan(heads[2].bounds.left));
+    }
+  });
+
+  group('a rest', () {
+    String rest(
+      String type,
+      int duration, {
+      String placed = '',
+      int dots = 0,
+    }) =>
+        '''
+<note><rest>$placed</rest><duration>$duration</duration><voice>1</voice>
+  <type>$type</type>${'<dot/>' * dots}</note>''';
+
+    test('of a whole or a half measure hangs from and lies on '
+        'the one line of a one-line staff', () {
+      // The second line from the top and the middle line are both under a
+      // staff of one line, and the rests were drawn down there with a line
+      // of their own each.
+      final staff = staffOf('''
+<measure number="1"><attributes><divisions>4</divisions>
+  <time><beats>4</beats><beat-type>4</beat-type></time>
+  <clef><sign>percussion</sign></clef>
+  <staff-details><staff-lines>1</staff-lines></staff-details></attributes>
+  ${rest('whole', 16)}</measure>
+<measure number="2">${rest('half', 8)}${rest('half', 8)}</measure>
+''');
+      final rests = glyphsOf(staff, ElementRole.rest);
+      expect(rests.map((rest) => rest.glyph), [
+        NotationGlyphs.rest(NoteType.whole),
+        NotationGlyphs.rest(NoteType.half),
+        NotationGlyphs.rest(NoteType.half),
+      ]);
+      for (final rest in rests) {
+        expect(rest.origin.dy, staff.geometry.lineY(1));
+      }
+    });
+
+    test('that a file places has its dot beside it', () {
+      // The upper of two voices rests above the staff, and its dot stayed in
+      // the middle of it.
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${rest('quarter', 6, dots: 1, placed: '<display-step>B</display-step><display-octave>5</display-octave>')}
+  ${noteXml('C5', type: 'eighth', duration: 2)}${noteXml('C5', type: 'half', duration: 8)}
+</measure>''');
+      final placed = glyphsOf(staff, ElementRole.rest).single;
+      final dot = glyphsOf(staff, ElementRole.augmentationDot).single;
+      // B5 is two spaces above the staff.
+      expect(placed.bounds.center.dy, lessThan(0));
+      expect(dot.bounds.center.dy, greaterThan(placed.bounds.top));
+      expect(dot.bounds.center.dy, lessThan(placed.bounds.bottom));
+    });
   });
 }

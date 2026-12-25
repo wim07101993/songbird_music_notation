@@ -321,6 +321,11 @@ class _PartReader {
   /// the measure has been read out.
   final Map<String, model.MusicalEvent> _pendingEnds = {};
 
+  /// The beginnings and endings of slurs and tuplets read from the notes of
+  /// the chord, or the rest, being read: kind, type and number. One said again
+  /// on a later note of the same chord is the same one, not another.
+  final Set<String> _spannerEndsOfChord = {};
+
   /// Noteheads waiting to be tied to, in the order they were read.
   final List<_PendingTie> _pendingTies = [];
 
@@ -354,12 +359,21 @@ class _PartReader {
     for (final item in source.items) {
       final attributes = item.attributes;
       if (attributes != null) {
-        measure.attributeChanges.add(
-          model.AttributeChange(
+        // A measure may state its attributes a block at a time, the key in
+        // one and the metre in the next. Blocks standing at the same point
+        // are one statement, and what a measure opens with is all of them:
+        // kept apart, only the first was ever drawn.
+        var change = measure.attributeChanges
+            .where((change) => change.position == cursor)
+            .firstOrNull;
+        if (change == null) {
+          change = model.AttributeChange(
             position: cursor,
-            attributes: _readAttributes(attributes),
-          ),
-        );
+            attributes: model.MeasureAttributes(),
+          );
+          measure.attributeChanges.add(change);
+        }
+        _readAttributes(attributes, change.attributes);
         continue;
       }
 
@@ -448,9 +462,17 @@ class _PartReader {
 
       final sound = item.sound;
       if (sound != null) {
+        // Like a direction, it may say how far from where it is written it
+        // belongs.
+        var position = cursor;
+        for (final child in sound.items) {
+          final offset = child.offset;
+          if (offset != null) position = position + _duration(offset.value);
+        }
+        if (position.isNegative) position = model.Fraction.zero;
         measure.add(
           model.Direction(
-            position: cursor,
+            position: position,
             types: const [],
             voice: currentVoice,
             staff: currentStaff,
@@ -460,23 +482,29 @@ class _PartReader {
       }
     }
 
-    _finishMeasureSpanners();
+    _finishMeasureSpanners(measureLength: furthest);
     return measure;
   }
 
   // ------------------------------------------------------------- attributes
 
-  model.MeasureAttributes _readAttributes(dom.Attributes source) {
-    final attributes = model.MeasureAttributes();
-
+  /// Reads [source] into [attributes], on top of whatever an earlier block
+  /// at the same point of the measure has put there.
+  void _readAttributes(
+    dom.Attributes source,
+    model.MeasureAttributes attributes,
+  ) {
     final declaredDivisions = source.divisions;
     if (declaredDivisions != null && declaredDivisions > 0) {
       divisions = declaredDivisions.round();
       attributes.divisions = divisions;
     }
-    attributes.staves = source.staves;
-    attributes.instruments = source.instruments;
+    if (source.staves != null) attributes.staves = source.staves;
+    if (source.instruments != null) attributes.instruments = source.instruments;
 
+    // A key given to every staff takes the place of the keys an earlier block
+    // gave to single ones, as it does from one measure to the next.
+    if (source.key.any((key) => key.number == null)) attributes.keys.clear();
     for (final key in source.key) {
       final staff = key.number ?? model.allStaves;
       attributes.keys[staff] = _readKey(key);
@@ -544,7 +572,6 @@ class _PartReader {
         ),
       );
     }
-    return attributes;
   }
 
   model.KeySignature _readKey(dom.Key source) {
@@ -592,6 +619,7 @@ class _PartReader {
     model.Chord? previousChord,
   ) {
     final isChordMember = source.chordElements.isNotEmpty;
+    if (!isChordMember) _spannerEndsOfChord.clear();
     final grace = source.graceElements.firstOrNull;
     final voice = _voiceNumber(source.voiceElements.firstOrNull) ?? 1;
     final staff = source.staffElements.firstOrNull ?? 1;
@@ -601,15 +629,26 @@ class _PartReader {
     final rhythm = _rhythm(source, durationValue);
 
     if (restSource != null) {
+      final length = durationValue == null ? null : _duration(durationValue);
+      // Before a file could say that a rest fills its measure, it was written
+      // as a whole rest, whatever the metre, that lasts as long as the
+      // measure does, and many programs write it so still. A whole rest that
+      // is not a whole note long can be nothing else, and taken at the length
+      // of its sign it pushes what is written after it out of the measure.
+      final isWholeRestOfAnotherLength =
+          rhythm.type == model.NoteType.whole &&
+          rhythm.dots == 0 &&
+          !rhythm.isTuplet &&
+          length != null &&
+          length != rhythm.value;
       final rest = model.Rest(
         position: cursor,
         rhythm: rhythm,
         voice: voice,
         staff: staff,
-        isMeasureRest: restSource.measure == dom.YesNo.yes,
-        measureDuration: durationValue == null
-            ? null
-            : _duration(durationValue),
+        isMeasureRest:
+            restSource.measure == dom.YesNo.yes || isWholeRestOfAnotherLength,
+        measureDuration: length,
         cue: source.cueElements.isNotEmpty,
         fermatas: _readFermatas(source),
         printObject: source.printObject != dom.YesNo.no,
@@ -620,6 +659,7 @@ class _PartReader {
       if (step != null && octave != null) {
         rest.displayPitch = model.Pitch(_step(step), octave);
       }
+      _readTuplets(rest, rhythm, source, voice);
       return _ReadNote(rest, isChordMember: false);
     }
 
@@ -695,6 +735,17 @@ class _PartReader {
         return null;
       }
       previousChord.notes.add(note);
+      for (final fermata in _readFermatas(source)) {
+        final alreadyThere = previousChord.fermatas.any(
+          (other) =>
+              other.shape == fermata.shape &&
+              other.placement == fermata.placement,
+        );
+        if (!alreadyThere) {
+          previousChord.fermatas = [...previousChord.fermatas, fermata];
+        }
+      }
+      _readNotations(previousChord, source, voice, isChordMember: true);
       _registerTies(previousChord, note, source, voice);
       return _ReadNote(previousChord, isChordMember: true);
     }
@@ -706,6 +757,9 @@ class _PartReader {
       voice: voice,
       staff: staff,
       stem: _stem(source.stemElements.firstOrNull?.value),
+      // "none" is a stem stated to be absent, which is not the same as a
+      // stem the file says nothing about.
+      printStem: source.stemElements.firstOrNull?.value != dom.StemValue.none,
       beams: _readBeams(source),
       grace: grace == null
           ? null
@@ -727,7 +781,7 @@ class _PartReader {
       lyrics: _readLyrics(source),
       fermatas: _readFermatas(source),
     );
-    _readNotations(chord, source, voice);
+    _readNotations(chord, source, voice, isChordMember: false);
     _registerTies(chord, note, source, voice);
     return _ReadNote(chord, isChordMember: false);
   }
@@ -858,15 +912,30 @@ class _PartReader {
           ),
   ];
 
-  void _readNotations(model.Chord chord, dom.Note source, int voice) {
-    final articulations = <model.Articulation>[];
-    final ornaments = <model.Ornament>[];
-    final technicals = <model.Technical>[];
+  /// Reads the `<notations>` of one note of [chord] into the chord.
+  ///
+  /// What is said of a chord is usually written on its first note, but need
+  /// not be: a slur or a staccato may hang on any of them. [isChordMember] is
+  /// true for a later note, which adds only what the chord has not been told
+  /// already, since some programs repeat a chord's marks on each of its
+  /// notes.
+  void _readNotations(
+    model.Chord chord,
+    dom.Note source,
+    int voice, {
+    required bool isChordMember,
+  }) {
+    final articulations = [...chord.articulations];
+    final ornaments = [...chord.ornaments];
+    final technicals = [...chord.technicals];
 
     for (final notations in source.notationsElements) {
       for (final item in notations.items) {
         final slur = item.slur;
-        if (slur != null) {
+        if (slur != null &&
+            _spannerEndsOfChord.add(
+              'slur:${slur.type.name}:${slur.number ?? 1}',
+            )) {
           _handleSpanner(
             kind: 'slur',
             number: slur.number ?? 1,
@@ -884,51 +953,19 @@ class _PartReader {
           );
         }
 
-        final tuplet = item.tuplet;
-        if (tuplet != null) {
-          _handleSpanner(
-            kind: 'tuplet',
-            number: tuplet.number ?? 1,
-            voice: voice,
-            type: switch (tuplet.type) {
-              dom.StartStop.start => dom.StartStopContinue.start,
-              dom.StartStop.stop => dom.StartStopContinue.stop,
-            },
-            event: chord,
-            build: (start, end) => model.Tuplet(
-              start: start,
-              end: end,
-              number: tuplet.number ?? 1,
-              actualNotes:
-                  tuplet.tupletActual?.tupletNumber?.value ??
-                  chord.rhythm.timeModification.actualNotes,
-              normalNotes:
-                  tuplet.tupletNormal?.tupletNumber?.value ??
-                  chord.rhythm.timeModification.normalNotes,
-              bracket: switch (tuplet.bracket) {
-                dom.YesNo.yes => true,
-                dom.YesNo.no => false,
-                null => null,
-              },
-              showNumber: tuplet.showNumber != dom.ShowTuplet.none,
-              placement: _placement(tuplet.placement) ?? model.Placement.above,
-            ),
-          );
-        }
-
         final marks = item.articulations;
         if (marks != null) {
           for (final mark in marks.items) {
             final value = _articulation(mark.elementName);
-            if (value != null) articulations.add(value);
+            if (value == null) continue;
+            if (isChordMember && articulations.contains(value)) continue;
+            articulations.add(value);
           }
         }
 
         final ornamentGroup = item.ornaments;
         if (ornamentGroup != null) {
           for (final ornament in ornamentGroup.items) {
-            final value = _ornament(ornament.elementName);
-            if (value != null) ornaments.add(value);
             final tremolo = ornament.tremolo;
             if (tremolo != null) {
               chord.tremolo = model.Tremolo(
@@ -941,6 +978,10 @@ class _PartReader {
                 },
               );
             }
+            final value = _ornament(ornament.elementName);
+            if (value == null) continue;
+            if (isChordMember && ornaments.contains(value)) continue;
+            ornaments.add(value);
           }
         }
 
@@ -948,7 +989,9 @@ class _PartReader {
         if (technicalGroup != null) {
           for (final technical in technicalGroup.items) {
             final value = _technical(technical.elementName);
-            if (value != null) technicals.add(value);
+            if (value == null) continue;
+            if (isChordMember && technicals.contains(value)) continue;
+            technicals.add(value);
           }
         }
 
@@ -956,10 +999,62 @@ class _PartReader {
         if (item.nonArpeggiate != null) chord.nonArpeggiate = true;
       }
     }
+    _readTuplets(chord, chord.rhythm, source, voice);
 
     chord.articulations = articulations;
     chord.ornaments = ornaments;
     chord.technicals = technicals;
+  }
+
+  /// Joins the tuplets that begin or end on [event], a note or a rest of
+  /// [rhythm], to their other ends.
+  ///
+  /// A tuplet is as likely to begin or end on a rest as on a note: the first
+  /// of three triplet eighths is often the silent one.
+  void _readTuplets(
+    model.MusicalEvent event,
+    model.RhythmicDuration rhythm,
+    dom.Note source,
+    int voice,
+  ) {
+    for (final notations in source.notationsElements) {
+      for (final item in notations.items) {
+        final tuplet = item.tuplet;
+        if (tuplet == null) continue;
+        final number = tuplet.number ?? 1;
+        if (!_spannerEndsOfChord.add('tuplet:${tuplet.type.name}:$number')) {
+          continue;
+        }
+        _handleSpanner(
+          kind: 'tuplet',
+          number: number,
+          voice: voice,
+          type: switch (tuplet.type) {
+            dom.StartStop.start => dom.StartStopContinue.start,
+            dom.StartStop.stop => dom.StartStopContinue.stop,
+          },
+          event: event,
+          build: (start, end) => model.Tuplet(
+            start: start,
+            end: end,
+            number: number,
+            actualNotes:
+                tuplet.tupletActual?.tupletNumber?.value ??
+                rhythm.timeModification.actualNotes,
+            normalNotes:
+                tuplet.tupletNormal?.tupletNumber?.value ??
+                rhythm.timeModification.normalNotes,
+            bracket: switch (tuplet.bracket) {
+              dom.YesNo.yes => true,
+              dom.YesNo.no => false,
+              null => null,
+            },
+            showNumber: tuplet.showNumber != dom.ShowTuplet.none,
+            placement: _placement(tuplet.placement) ?? model.Placement.above,
+          ),
+        );
+      }
+    }
   }
 
   /// Records a tie start, or joins one that is already open.
@@ -968,14 +1063,16 @@ class _PartReader {
   /// where the tied one ends. That is usually in the same voice, but need not
   /// be: a chord in a measure of one voice is held on by the lower voice of
   /// the next when a second one enters there.
+  ///
+  /// A note without a pitch is tied like any other, a roll held over a
+  /// barline, and is matched by where it is written on the staff.
   void _registerTies(
     model.Chord chord,
     model.Note note,
     dom.Note source,
     int voice,
   ) {
-    final pitch = note.pitch;
-    if (pitch == null) return;
+    if (note.displayPitch == null) return;
 
     final startsTie =
         note.tie == model.TieState.start ||
@@ -1028,12 +1125,16 @@ class _PartReader {
       );
       final end = _pendingTieEnds.where((end) => open.reaches(end)).firstOrNull;
       if (end == null) {
-        // A tie of this voice and pitch still open was never ended.
-        _pendingTies.removeWhere(
-          (other) =>
-              other.voice == voice &&
-              other.note.pitch!.midiNumber == pitch.midiNumber,
-        );
+        // A tie of this voice and pitch that is still open will not be ended
+        // by the voice any more, which has gone on to this one. Another voice
+        // may yet take it over: its notes may be written further down.
+        for (final earlier in _pendingTies) {
+          if (earlier.voice == voice &&
+              earlier.note.displayPitch!.midiNumber ==
+                  note.displayPitch!.midiNumber) {
+            earlier.isGivenUpByItsVoice = true;
+          }
+        }
         _pendingTies.add(open);
       } else {
         _pendingTieEnds.remove(end);
@@ -1046,14 +1147,15 @@ class _PartReader {
   ///
   /// One that [end] takes over from without a gap comes first, and of those
   /// the one in its own voice. Failing that, a tie left open in its own voice
-  /// is taken however far back it started.
+  /// is taken however far back it started, unless the voice has begun another
+  /// on that pitch since.
   _PendingTie? _openTieFor(_PendingTieEnd end) {
     _PendingTie? touching;
     _PendingTie? sameVoice;
     for (final open in _pendingTies) {
-      if (open.note.pitch!.midiNumber != end.note.pitch!.midiNumber) continue;
+      if (!open.isSamePitchAs(end)) continue;
       final isSameVoice = open.voice == end.voice;
-      if (isSameVoice) sameVoice = open;
+      if (isSameVoice && !open.isGivenUpByItsVoice) sameVoice = open;
       if (open.reaches(end) && (touching == null || isSameVoice)) {
         touching = open;
       }
@@ -1142,16 +1244,22 @@ class _PartReader {
     return null;
   }
 
-  /// Reports the ends of the measure that never found a beginning.
-  void _finishMeasureSpanners() {
+  /// Reports the ends of the measure that never found a beginning, and notes
+  /// which of the ties begun in it are held to the barline, [measureLength]
+  /// from its start.
+  void _finishMeasureSpanners({required model.Fraction measureLength}) {
     for (final key in _pendingEnds.keys) {
       warnings.add('a ${key.split(':').first} ends without starting');
     }
     _pendingEnds.clear();
     for (final end in _pendingTieEnds) {
-      warnings.add('a tie ends on ${end.note.pitch} without starting');
+      warnings.add('a tie ends on ${end.note.displayPitch} without starting');
     }
     _pendingTieEnds.clear();
+    for (final open in _pendingTies) {
+      if (open.measureIndex != part.measures.length) continue;
+      open.isHeldToBarline = open.chord.endPosition >= measureLength;
+    }
   }
 
   void _finishSpanners() {
@@ -1160,8 +1268,11 @@ class _PartReader {
     }
     _pending.clear();
     for (final open in _pendingTies) {
-      warnings.add('a tie starts on ${open.note.pitch} but never ends');
-      open.note.tie = model.TieState.none;
+      warnings.add('a tie starts on ${open.note.displayPitch} but never ends');
+      // The note keeps what the file said of it: it may be left to ring, or
+      // tied into an ending this reading does not follow, and a tie that is
+      // drawn there is drawn there again when the score is written out.
+      open.note.tied = open.note.tied || open.drawsTie;
     }
     _pendingTies.clear();
   }
@@ -1493,34 +1604,47 @@ class _PartReader {
   void _applyDerivedNotation() {
     final contexts = part.contextsPerMeasure();
     // A file gives a note under an 8va the pitch it sounds at, and it is
-    // where the note is written, an octave lower, that turns its stem.
-    final spans = options.deriveStemDirections
+    // where the note is written, an octave lower, that turns its stem and
+    // that an accidental earlier in the measure still holds for.
+    final spans = options.deriveStemDirections || options.deriveAccidentals
         ? model.DirectionSpans(part)
         : null;
     for (var i = 0; i < part.measures.length; i++) {
       final measure = part.measures[i];
       final context = contexts[i];
       if (options.deriveAccidentals) {
-        model.AccidentalResolver.applyTo(measure, context: context);
+        model.AccidentalResolver.applyTo(
+          measure,
+          context: context,
+          spans: spans,
+        );
       }
       if (options.deriveBeams) {
         model.Beaming.applyTo(measure, time: context.time);
       }
       if (options.deriveStemDirections) {
         for (var staff = 1; staff <= context.staffCount; staff++) {
-          final needsStems = measure.events.any(
-            (event) =>
-                event is model.Chord &&
-                event.staff == staff &&
-                event.stem == model.StemDirection.none,
-          );
-          if (!needsStems) continue;
+          final chords = [
+            for (final event in measure.events)
+              if (event is model.Chord && event.staff == staff) event,
+          ];
+          // The stems the file states stand, whatever the rule of thumb
+          // would have made of them: a note beside them that says nothing,
+          // as a whole note cannot, leaves only its own to be worked out.
+          final stated = {
+            for (final chord in chords)
+              if (chord.stem != model.StemDirection.none) chord: chord.stem,
+          };
+          if (stated.length == chords.length) continue;
           model.Beaming.applyStemDirections(
             measure,
             clef: context.clefFor(staff),
             staff: staff,
             spans: spans,
           );
+          for (final MapEntry(key: chord, value: stem) in stated.entries) {
+            chord.stem = stem;
+          }
         }
       }
     }
@@ -1591,17 +1715,32 @@ class _PendingTie {
   /// Whether the file drew it whole or broken, written there too.
   final dom.LineType? lineType;
 
+  /// Whether the note lasts until the end of its measure. Known once the
+  /// measure has been read out.
+  bool isHeldToBarline = false;
+
+  /// Whether its voice has since begun another tie on the same pitch. Only a
+  /// note that takes over where this one stops can end it then.
+  bool isGivenUpByItsVoice = false;
+
+  /// Whether [end] is written at the same height, which for notes that have
+  /// a pitch is the same pitch.
+  bool isSamePitchAs(_PendingTieEnd end) =>
+      note.displayPitch!.midiNumber == end.note.displayPitch!.midiNumber;
+
   /// Whether [end] is the same pitch, sounding on from where this one stops.
   ///
-  /// The start of the next measure counts as where a note of this one stops:
-  /// a tied note that did not last until the barline would have been followed
-  /// by the note it is tied to.
+  /// Over a barline that is the start of the next measure, for a note held
+  /// until the barline. One that stops short of it is not tied to what the
+  /// next measure opens with: there is silence, or other notes, in between.
   bool reaches(_PendingTieEnd end) {
-    if (note.pitch!.midiNumber != end.note.pitch!.midiNumber) return false;
+    if (!isSamePitchAs(end)) return false;
     if (end.measureIndex == measureIndex) {
       return end.chord.position == chord.position + chord.duration;
     }
-    return end.measureIndex == measureIndex + 1 && end.chord.position.isZero;
+    return isHeldToBarline &&
+        end.measureIndex == measureIndex + 1 &&
+        end.chord.position.isZero;
   }
 }
 

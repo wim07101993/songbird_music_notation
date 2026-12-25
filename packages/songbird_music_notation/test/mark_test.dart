@@ -6,6 +6,7 @@ import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_score/songbird_score.dart';
 
 import 'support/showcase.dart';
+import 'support/snippet.dart';
 
 /// The marks that are not notes, and the heights they find.
 void main() {
@@ -399,6 +400,51 @@ void main() {
     expect(highest - number.bounds.bottom, lessThan(1.0));
   });
 
+  test('a tuplet that begins on a rest is bracketed from the rest', () {
+    // A triplet of a rest and two notes, as a file writes it: the rest is
+    // counted in the three like a note, and the bracket begins over it.
+    String third(String sounding, {String tuplet = ''}) =>
+        '''
+<note>$sounding<duration>4</duration><voice>1</voice><type>eighth</type>
+  <time-modification><actual-notes>3</actual-notes>
+    <normal-notes>2</normal-notes></time-modification>
+  ${tuplet.isEmpty ? '' : '<notations><tuplet type="$tuplet"/></notations>'}
+</note>''';
+    const g = '<pitch><step>G</step><octave>4</octave></pitch>';
+    final staff = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1">
+  <attributes><divisions>12</divisions>
+    <time><beats>2</beats><beat-type>4</beat-type></time>
+    <clef><sign>G</sign><line>2</line></clef></attributes>
+  ${third('<rest/>', tuplet: 'start')}${third(g)}${third(g, tuplet: 'stop')}
+  <note>$g<duration>12</duration><voice>1</voice><type>quarter</type></note>
+</measure>'''),
+          width: 60,
+        )
+        .systems
+        .single
+        .staves
+        .single;
+    final bracket = staff.elements
+        .where((element) => element.role == ElementRole.tuplet)
+        .map((element) => element.bounds)
+        .reduce((a, b) => a.expandToInclude(b));
+    final rest = staff.elements
+        .singleWhere((element) => element.role == ElementRole.rest)
+        .bounds;
+    final heads = [
+      for (final element in staff.elements)
+        if (element.role == ElementRole.notehead) element.bounds,
+    ]..sort((a, b) => a.left.compareTo(b.left));
+    expect(bracket.left, closeTo(rest.left, 0.2));
+    expect(bracket.right, closeTo(heads[1].right, 0.2));
+    // Over the rest and the notes, or under them, and not through either.
+    expect(bracket.overlaps(rest), isFalse);
+    expect(bracket.overlaps(heads[0]), isFalse);
+  });
+
   test('a chord to be spread carries the sign that says so', () {
     final part = Part(id: 'P1', name: 'Piano');
     final measure = Measure(number: '1');
@@ -767,6 +813,34 @@ void main() {
       hasLength(1),
       reason: 'every hairpin of the part is on the same line',
     );
+  });
+
+  test('hairpins that meet are all drawn, however many a line holds', () {
+    // Ten measures of a crescendo that ends where a diminuendo begins: forty
+    // directions under one staff. The two that stand at one place were drawn
+    // in whichever order a sort left them, and past thirty-two of them a
+    // hairpin was ended before it had begun and was not drawn at all.
+    String wedge(String type) => '''
+<direction placement="below"><direction-type>
+  <wedge type="$type"/></direction-type></direction>''';
+    final measures = [
+      for (var number = 1; number <= 10; number++)
+        '''
+<measure number="$number">${number == 1 ? attributesXml() : ''}
+  ${wedge('crescendo')}${noteXml('C4')}${noteXml('D4')}
+  ${wedge('stop')}${wedge('diminuendo')}
+  ${noteXml('E4')}${noteXml('F4')}${wedge('stop')}
+</measure>''',
+    ].join();
+    final system = LayoutEngine(
+      font: font,
+      style: EngravingStyle.fromFont(font).copyWith(measuresPerSystem: 10),
+    ).layout(scoreOfMeasures(measures), width: 600).systems.single;
+    final hairpins = {
+      for (final element in system.staves.single.elements)
+        if (element.role == ElementRole.wedge) element.source,
+    };
+    expect(hairpins, hasLength(20));
   });
 }
 

@@ -162,13 +162,19 @@ class Harmony extends MusicalEvent {
     // The bass comes after the last slash, so that a quality containing one
     // would still leave the bass findable.
     final slash = text.lastIndexOf('/');
-    final head = slash < 0 ? text : text.substring(0, slash);
+    var head = slash < 0 ? text : text.substring(0, slash);
     final tail = slash < 0 ? null : text.substring(slash + 1).trim();
 
     final root = _parseRoot(head);
     if (root == null) return null;
     final bass = tail == null || tail.isEmpty ? null : _parseRoot(tail);
-    if (tail != null && bass == null) return null;
+    if (tail != null && bass == null) {
+      // A slash before a figure is part of the quality, the nine of `C6/9`,
+      // and there is then no bass. Before anything else that is not a note
+      // it is a typo.
+      if (!RegExp(r'^\d').hasMatch(tail)) return null;
+      head = text;
+    }
 
     final suffix = head.substring(root.length);
     final kind = ChordKind.fromSuffix(suffix);

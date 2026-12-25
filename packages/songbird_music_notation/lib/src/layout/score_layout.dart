@@ -161,6 +161,12 @@ class SystemLayout {
     for (final measure in measures) {
       if (local >= measure.left && local < measure.right) return measure;
     }
+    // Past the end of the line it is the last measure printed there. The
+    // last one of the system may be one that a multi-measure rest stands
+    // for, which has no width and nothing drawn in it to have been meant.
+    for (final measure in measures.reversed) {
+      if (measure.width > 0) return measure;
+    }
     return measures.isEmpty ? null : measures.last;
   }
 }
@@ -293,26 +299,40 @@ class ScoreLayout {
     return hits.first;
   }
 
+  /// Every role is named, so that a new one cannot be left to rank under the
+  /// staff line it is drawn on.
   static int _priority(ElementRole role) => switch (role) {
-    ElementRole.notehead => 100,
+    // A fret number is the note of a tablature staff.
+    ElementRole.notehead || ElementRole.tabNumber => 100,
     ElementRole.rest => 95,
     ElementRole.accidental => 90,
-    ElementRole.lyric => 85,
+    ElementRole.lyric || ElementRole.chordSymbol => 85,
     ElementRole.dynamics => 80,
-    ElementRole.articulation || ElementRole.ornament => 75,
-    ElementRole.augmentationDot => 70,
+    ElementRole.articulation ||
+    ElementRole.ornament ||
+    ElementRole.technique ||
+    ElementRole.fermata => 75,
+    ElementRole.augmentationDot || ElementRole.parenthesis => 70,
+    ElementRole.arpeggio => 65,
     ElementRole.flag => 60,
     ElementRole.stem => 55,
     ElementRole.beam => 50,
-    ElementRole.slur || ElementRole.tie => 45,
+    ElementRole.slur ||
+    ElementRole.tie ||
+    ElementRole.tuplet ||
+    ElementRole.wedge ||
+    ElementRole.octaveLine ||
+    ElementRole.directionLine => 45,
     ElementRole.clef ||
     ElementRole.keySignature ||
     ElementRole.timeSignature => 40,
     ElementRole.barline => 30,
-    ElementRole.text || ElementRole.partName => 20,
+    ElementRole.ending => 25,
+    ElementRole.text || ElementRole.partName || ElementRole.measureNumber => 20,
+    ElementRole.bracket => 15,
     ElementRole.ledgerLine => 10,
     ElementRole.staffLine => 5,
-    _ => 1,
+    ElementRole.cursor => 1,
   };
 }
 

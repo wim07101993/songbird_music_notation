@@ -320,14 +320,22 @@ class ScorePainter extends CustomPainter {
           2,
           ((metric.length + _curveGap) / (stroke + _curveGap)).round(),
         );
-        final step = (metric.length - stroke) / (count - 1);
+        // Where that many do not quite fit, it is the strokes that are
+        // shortened and not the white: a tie between two eighths is too short
+        // for two whole dashes, and with what was left between them closed by
+        // their round ends it was painted as a solid line.
+        final dash = math.max(
+          0.0,
+          math.min(stroke, (metric.length - (count - 1) * _curveGap) / count),
+        );
+        final step = (metric.length - dash) / (count - 1);
         for (var i = 0; i < count; i++) {
           final from = i * step;
           if (dotted) {
             final at = metric.getTangentForOffset(from)?.position;
             if (at != null) canvas.drawCircle(at, weight * 0.75, paint);
           } else {
-            canvas.drawPath(metric.extractPath(from, from + stroke), paint);
+            canvas.drawPath(metric.extractPath(from, from + dash), paint);
           }
         }
       }

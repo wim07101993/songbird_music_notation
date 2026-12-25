@@ -21,7 +21,9 @@ class MultiMeasureRests {
     while (index < count) {
       final declared = _declaredAt(score, index);
       var length = 1;
-      if (declared >= 2 && _isSilent(score, index)) {
+      if (declared >= 2 &&
+          _everyPartRestsThrough(score, index) &&
+          !_hasRestUnderFermata(score, index)) {
         while (length < declared &&
             index + length < count &&
             _canHide(score, index + length)) {
@@ -54,38 +56,61 @@ class MultiMeasureRests {
     var longest = 0;
     for (final part in score.parts) {
       if (index >= part.measures.length) continue;
-      final styles =
-          part.measures[index].attributesOrNull?.measureStyles ??
-          const <MeasureStyle>[];
-      for (final style in styles) {
-        final length = style.multipleRest ?? 0;
-        if (length > longest) longest = length;
+      // In whichever block of attributes at the head of the measure says so:
+      // a file may state the key in one and the rest in the next.
+      for (final change in part.measures[index].attributeChanges) {
+        if (!change.position.isZero) continue;
+        for (final style in change.attributes.measureStyles) {
+          final length = style.multipleRest ?? 0;
+          if (length > longest) longest = length;
+        }
       }
     }
     return longest;
   }
 
-  /// Whether no part plays anything in measure [index].
-  static bool _isSilent(Score score, int index) {
+  /// Whether every part has measure [index] printed as a whole measure of
+  /// rest: nothing in it takes time but a measure rest, or notes and rests
+  /// that are hidden.
+  static bool _everyPartRestsThrough(Score score, int index) {
     for (final part in score.parts) {
       if (index >= part.measures.length) continue;
       for (final event in part.measures[index].events) {
-        final silent = switch (event) {
+        final rests = switch (event) {
           final Rest rest => rest.isMeasureRest || !rest.printObject,
           final Chord chord => !chord.isPrinted,
           _ => true,
         };
-        if (!silent) return false;
+        if (!rests) return false;
       }
     }
     return true;
+  }
+
+  /// Whether a rest of measure [index] is printed with a fermata over it, in
+  /// any part.
+  ///
+  /// Such a measure is written out, however long the rest around it is said
+  /// to be: the bar of a multi-measure rest has no place for a fermata, and
+  /// the one measure the players hold is the one they have to see.
+  static bool _hasRestUnderFermata(Score score, int index) {
+    for (final part in score.parts) {
+      if (index >= part.measures.length) continue;
+      for (final event in part.measures[index].events) {
+        if (event is Rest && event.printObject && event.fermatas.isNotEmpty) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /// Whether measure [index] can go unprinted under the rest of the measure
   /// before it: nothing sounds in it, and nothing is written in it or on the
   /// barline in front of it that a reader would miss.
   static bool _canHide(Score score, int index) {
-    if (!_isSilent(score, index)) return false;
+    if (!_everyPartRestsThrough(score, index)) return false;
+    if (_hasRestUnderFermata(score, index)) return false;
     for (final part in score.parts) {
       if (index >= part.measures.length) continue;
       final measure = part.measures[index];

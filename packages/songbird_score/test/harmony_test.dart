@@ -69,6 +69,18 @@ void main() {
       expect(parse('C/H'), isNull);
     });
 
+    test('a slash before a figure belongs to the quality', () {
+      // The nine of a six-nine chord is no bass note.
+      final harmony = parse('C6/9')!;
+      expect(harmony.root.step, Step.c);
+      expect(harmony.bass, isNull);
+      expect(harmony.symbol, 'C6/9');
+      // And a bass can still follow it.
+      final overBass = parse('C6/9/E')!;
+      expect(overBass.bass!.step, Step.e);
+      expect(overBass.symbol, 'C6/9/E');
+    });
+
     test('"N.C." is the chord that is no chord', () {
       // What a chart writes where the band stops: the one symbol that does
       // not begin with a note letter.
@@ -94,7 +106,15 @@ void main() {
     });
 
     test('a symbol survives being written out and read back', () {
-      for (final text in ['C', 'F#m7', 'Bbmaj7', 'G/B', 'Am7b5', 'C7alt']) {
+      for (final text in [
+        'C',
+        'F#m7',
+        'Bbmaj7',
+        'G/B',
+        'Am7b5',
+        'C7alt',
+        'C6/9',
+      ]) {
         final first = parse(text)!;
         final again = parse(first.symbol)!;
         expect(again.symbol, first.symbol, reason: text);

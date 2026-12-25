@@ -31,10 +31,10 @@ Score buildShowcaseScore() {
   _buildPiano(piano);
   _buildGuitar(guitar);
 
-  _addSilence(voice);
-  _addSilence(viola);
-  _addSilence(piano, staves: 2);
-  _addSilence(guitar);
+  _addMeasuresFiveAndSix(voice);
+  _addMeasuresFiveAndSix(viola);
+  _addMeasuresFiveAndSix(piano, staves: 2);
+  _addMeasuresFiveAndSix(guitar);
   // One tempo for everybody, so it is written once, over the top staff — and
   // counted in dotted quarters, since that is the beat of the new metre.
   voice.measures[4].add(
@@ -85,7 +85,11 @@ Score buildShowcaseScore() {
           spans: spans,
         );
       }
-      AccidentalResolver.applyTo(part.measures[i], context: context);
+      AccidentalResolver.applyTo(
+        part.measures[i],
+        context: context,
+        spans: spans,
+      );
     }
   }
   return score;
@@ -191,6 +195,7 @@ void _buildVoice(Part part) {
 
   final second = _measure(2)
     ..leftBarline = Barline(
+      location: BarlineLocation.left,
       style: BarStyle.heavyLight,
       repeat: const Repeat(direction: RepeatDirection.forward),
     )
@@ -242,6 +247,7 @@ void _buildVoice(Part part) {
   // which is a barline the page must not draw twice.
   final third = _measure(3)
     ..leftBarline = Barline(
+      location: BarlineLocation.left,
       ending: const Ending(numbers: [1], type: EndingType.start),
     )
     ..rightBarline = Barline(
@@ -263,6 +269,7 @@ void _buildVoice(Part part) {
 
   final fourth = _measure(4)
     ..leftBarline = Barline(
+      location: BarlineLocation.left,
       ending: const Ending(numbers: [2], type: EndingType.start),
     )
     ..rightBarline = Barline(
@@ -324,6 +331,7 @@ void _buildViola(Part part) {
     }
     if (m == 2) {
       measure.leftBarline = Barline(
+        location: BarlineLocation.left,
         style: BarStyle.heavyLight,
         repeat: const Repeat(direction: RepeatDirection.forward),
       );
@@ -356,6 +364,7 @@ void _buildPiano(Part part) {
     }
     if (m == 2) {
       measure.leftBarline = Barline(
+        location: BarlineLocation.left,
         style: BarStyle.heavyLight,
         repeat: const Repeat(direction: RepeatDirection.forward),
       );
@@ -437,6 +446,7 @@ void _buildGuitar(Part part) {
     }
     if (m == 2) {
       measure.leftBarline = Barline(
+        location: BarlineLocation.left,
         style: BarStyle.heavyLight,
         repeat: const Repeat(direction: RepeatDirection.forward),
       );
@@ -465,7 +475,7 @@ Fraction _eighth(int count) => Fraction(count, 8);
 /// first of them. The key and the metre change here as well, so the bar has
 /// a signature to stand behind — three sharps, the third of which is the one
 /// whose place on the staff depends on the clef.
-void _addSilence(Part part, {int staves = 1}) {
+void _addMeasuresFiveAndSix(Part part, {int staves = 1}) {
   final fifth = _measure(5);
   fifth.attributes
     ..time = TimeSignature.simple(6, 8)

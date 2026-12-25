@@ -177,66 +177,68 @@ void main() {
     }
   });
 
-  group('a curve eight spaces long', () {
-    /// Paints the curve in [lineStyle] and returns the stretches of the page,
-    /// from left to right, that carry its ink.
-    Future<List<({double left, double right})>> inkedStretchesOf(
-      LineStyle lineStyle,
-    ) async {
-      const staffSpace = 60.0;
-      final image = await renderScoreToImage(
-        layout: ScoreLayout(
-          score: Score(),
-          systems: const [],
-          headerElements: [
-            CurveElement(
-              start: const Offset(1, 4),
-              end: const Offset(9, 4),
-              control1: const Offset(3, 2.8),
-              control2: const Offset(7, 2.8),
-              thickness: 0.22,
-              endThickness: 0.1,
-              lineStyle: lineStyle,
-              role: ElementRole.slur,
-            ),
-          ],
-          size: const Size(10, 8),
-          staffSpace: 1,
-        ),
-        font: font,
-        style: style,
-        staffSpace: staffSpace,
-      );
-      final data = await image.toByteData();
-      final pixels = data!.buffer.asUint8List();
-      final stretches = <({double left, double right})>[];
-      int? began;
-      for (var x = 0; x <= image.width; x++) {
-        var inked = false;
-        if (x < image.width) {
-          for (var y = 0; y < image.height && !inked; y++) {
-            inked = pixels[(y * image.width + x) * 4] < 128;
-          }
-        }
-        if (inked) {
-          began ??= x;
-        } else if (began != null) {
-          stretches.add((left: began / staffSpace, right: x / staffSpace));
-          began = null;
+  /// Paints a curve [length] staff spaces long in [lineStyle], starting one
+  /// space in, and returns the stretches of the page, from left to right,
+  /// that carry its ink.
+  Future<List<({double left, double right})>> inkedStretchesOf(
+    LineStyle lineStyle, {
+    required double length,
+  }) async {
+    const staffSpace = 60.0;
+    final image = await renderScoreToImage(
+      layout: ScoreLayout(
+        score: Score(),
+        systems: const [],
+        headerElements: [
+          CurveElement(
+            start: const Offset(1, 4),
+            end: Offset(1 + length, 4),
+            control1: Offset(1 + length / 4, 4 - length * 0.15),
+            control2: Offset(1 + length * 3 / 4, 4 - length * 0.15),
+            thickness: 0.22,
+            endThickness: 0.1,
+            lineStyle: lineStyle,
+            role: ElementRole.slur,
+          ),
+        ],
+        size: Size(2 + length, 8),
+        staffSpace: 1,
+      ),
+      font: font,
+      style: style,
+      staffSpace: staffSpace,
+    );
+    final data = await image.toByteData();
+    final pixels = data!.buffer.asUint8List();
+    final stretches = <({double left, double right})>[];
+    int? began;
+    for (var x = 0; x <= image.width; x++) {
+      var inked = false;
+      if (x < image.width) {
+        for (var y = 0; y < image.height && !inked; y++) {
+          inked = pixels[(y * image.width + x) * 4] < 128;
         }
       }
-      return stretches;
+      if (inked) {
+        began ??= x;
+      } else if (began != null) {
+        stretches.add((left: began / staffSpace, right: x / staffSpace));
+        began = null;
+      }
     }
+    return stretches;
+  }
 
+  group('a curve eight spaces long', () {
     test('is one stroke when it is solid', () async {
-      final strokes = await inkedStretchesOf(LineStyle.solid);
+      final strokes = await inkedStretchesOf(LineStyle.solid, length: 8);
       expect(strokes, hasLength(1));
       expect(strokes.single.left, closeTo(1, 0.1));
       expect(strokes.single.right, closeTo(9, 0.1));
     });
 
     test('is a row of dashes when it is dashed', () async {
-      final dashes = await inkedStretchesOf(LineStyle.dashed);
+      final dashes = await inkedStretchesOf(LineStyle.dashed, length: 8);
       expect(dashes.length, inInclusiveRange(5, 9));
       // It begins and ends on ink: a slur whose last dash stops short of its
       // note looks as though it has been cut off.
@@ -252,8 +254,8 @@ void main() {
     });
 
     test('is a row of dots when it is dotted', () async {
-      final dots = await inkedStretchesOf(LineStyle.dotted);
-      final dashes = await inkedStretchesOf(LineStyle.dashed);
+      final dots = await inkedStretchesOf(LineStyle.dotted, length: 8);
+      final dashes = await inkedStretchesOf(LineStyle.dashed, length: 8);
       expect(dots.length, greaterThan(dashes.length));
       expect(dots.first.left, closeTo(1, 0.2));
       expect(dots.last.right, closeTo(9, 0.2));
@@ -261,5 +263,25 @@ void main() {
         expect(dot.right - dot.left, lessThan(0.4));
       }
     });
+  });
+
+  test('a dashed curve between two notes close together '
+      'is still seen to be broken', () async {
+    // The tie between two eighths, and the one between two quarters: as many
+    // dashes as fit was never fewer than two whole ones, and what white that
+    // left between them their round ends closed.
+    for (final length in [1.4, 2.45]) {
+      final dashes = await inkedStretchesOf(LineStyle.dashed, length: length);
+      expect(dashes.length, greaterThan(1), reason: '$length spaces long');
+      expect(dashes.first.left, closeTo(1, 0.15));
+      expect(dashes.last.right, closeTo(1 + length, 0.15));
+      for (var i = 1; i < dashes.length; i++) {
+        expect(
+          dashes[i].left - dashes[i - 1].right,
+          greaterThan(0.2),
+          reason: 'the white in a curve $length spaces long',
+        );
+      }
+    }
   });
 }

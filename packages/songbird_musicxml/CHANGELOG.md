@@ -1,3 +1,54 @@
+## Unreleased
+
+Reading:
+
+- A whole rest as long as its measure is read as a measure rest. Read as a
+  whole note long, it pushed the voices after it out of a measure in three
+  eight.
+- A note with `<stem>none</stem>` is read as one whose stem is not drawn
+  (`Chord.printStem`), and a stem the file states stands when a note beside it
+  leaves its own unsaid.
+- A tuplet that begins or ends on a rest is read, with its ends on the rests.
+- Blocks of `<attributes>` at the same place in a measure are read as one
+  change, so the key and the metre of a second block are part of what the
+  measure opens with.
+- A note of a chord other than the first may carry what is said of the whole
+  chord.
+- Ties: one between notes without a pitch is read; one that another voice
+  takes over outlasts a new one in its own voice; none is carried over a rest
+  into another voice; and one that nothing ends is reported, with the note
+  keeping what the file said of it.
+- Accidentals worked out for a note under an octave line come from where the
+  note is written.
+- Playback written under a held note, a `<sound>` with an `<offset>`, is heard
+  where it was written.
+
+Writing:
+
+- A rest keeps its place in a tuplet and the fermata over it; words keep their
+  italic face; a chord that is not to be spread keeps its bracket; a chord
+  symbol stays on its staff; a tuplet keeps its hidden number, its side and
+  what it counts; a tablature staff keeps its tuning; and every note of a
+  chord keeps the side its tie is bowed to.
+- Slurs that meet on one note are written as two slurs, the one that ends
+  before the one that begins.
+- A voice that moves between the staves is written in one pass, so its slurs
+  keep their ends.
+- A tremolo is written once, however often the score is saved.
+- A direction the model has no name for no longer leaves a `<direction>`
+  without a `<direction-type>` in the file, which no reader accepts. What is
+  left of it is written as a `<sound>`.
+- A barline is written on the side of the measure it is kept on.
+- How a chord is to be played is written (`Chord.technicals`), except for the
+  seven kinds that need a value the model does not keep.
+- The header of a score is written: credits, page and system margins, staff
+  distance and fonts.
+- Also kept now: the instrument of a note, a key without a mode, the wings of
+  a repeat, a fermata on a barline, the distances of a `<print>`, the
+  enclosure of a rehearsal mark, the dots of the second note of a metronome
+  mark, a pedal without a sign, a clef change under a held note, and runs of
+  spaces in text.
+
 ## 0.2.1
 
 - The `<offset>` of a `<harmony>` is read, so the chords a file writes after a

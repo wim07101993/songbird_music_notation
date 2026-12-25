@@ -249,6 +249,30 @@ void main() {
       expect(boxes[7].right, lessThan(system.measures.first.right));
     });
 
+    test('are each given a place in a measure nobody plays in', () {
+      // A lead sheet may give the chords of a measure and no notes for it.
+      // The last of them is written at the latest moment the measure holds,
+      // and for being there it was drawn over the one before it.
+      final part = Part(id: 'P1', name: 'Guitar');
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(4, 4)
+        ..clefs[1] = Clef.treble;
+      for (final (beat, symbol) in ['Dm7', 'G7', 'Cmaj7', 'A7'].indexed) {
+        measure.add(Harmony.parseSymbol(symbol, position: Fraction(beat, 4))!);
+      }
+      part.measures.add(measure);
+      final system = LayoutEngine(
+        font: font,
+      ).layout(Score(parts: [part]), width: 120).systems.single;
+      final boxes = boxesOf(system.staves.single);
+      expect(boxes, hasLength(4));
+      for (var i = 1; i < boxes.length; i++) {
+        expect(boxes[i].left - boxes[i - 1].right, greaterThan(0.3));
+      }
+      expect(boxes.last.right, lessThan(system.measures.single.right));
+    });
+
     test('a measure that already has the room is left as it was', () {
       double widthOf(List<String?> symbols) => LayoutEngine(
         font: font,
@@ -288,5 +312,56 @@ void main() {
         .join();
     // Not the root a file has to give such a chord, with nothing after it.
     expect(written, 'N.C.');
+  });
+
+  test('a symbol written on the lower staff of a part '
+      'is drawn over the top one', () {
+    // A file names the staff a symbol was entered on, and so does the editor:
+    // the staff of the note that was selected.
+    List<TextElement> symbolsOf({required int staff}) {
+      final piano = Part(id: 'P1', name: 'Piano');
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(4, 4)
+        ..staves = 2
+        ..clefs[1] = Clef.treble
+        ..clefs[2] = Clef.bass;
+      for (var hand = 1; hand <= 2; hand++) {
+        measure.add(
+          Chord(
+            position: Fraction.zero,
+            rhythm: const RhythmicDuration(NoteType.whole),
+            staff: hand,
+            notes: [Note(pitch: Pitch.parse(hand == 1 ? 'E5' : 'C3'))],
+          ),
+        );
+      }
+      measure.add(
+        Harmony(
+          position: Fraction.zero,
+          root: const Pitch(Step.c, 4),
+          kind: ChordKind.minorSeventh,
+          staff: staff,
+        ),
+      );
+      piano.measures.add(measure);
+      final staves = LayoutEngine(
+        font: font,
+      ).layout(Score(parts: [piano]), width: 60).systems.single.staves;
+      expect(
+        staves[1].elements.where((e) => e.role == ElementRole.chordSymbol),
+        isEmpty,
+      );
+      return staves[0].elements
+          .whereType<TextElement>()
+          .where((element) => element.role == ElementRole.chordSymbol)
+          .toList();
+    }
+
+    final onUpper = symbolsOf(staff: 1);
+    final onLower = symbolsOf(staff: 2);
+    expect(onUpper.map((symbol) => symbol.text).join(), 'Cm7');
+    expect(onLower.map((symbol) => symbol.text).join(), 'Cm7');
+    expect(onLower.first.origin, onUpper.first.origin);
   });
 }

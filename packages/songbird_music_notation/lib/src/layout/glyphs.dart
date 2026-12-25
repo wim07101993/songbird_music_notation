@@ -315,6 +315,43 @@ abstract final class NotationGlyphs {
   /// The small circle over a note played as a harmonic.
   static const SmuflGlyph harmonic = SmuflGlyphs.stringsHarmonic;
 
+  /// The sign for a way of playing a chord, or null for one that has no sign
+  /// of its own: those written at each note (a finger, a string, a fret, a
+  /// harmonic) and those that are a line or a word a file has to supply.
+  static SmuflGlyph? technical(Technical technical) => switch (technical) {
+    Technical.upBow => SmuflGlyphs.stringsUpBow,
+    Technical.downBow => SmuflGlyphs.stringsDownBow,
+    Technical.openString => SmuflGlyphs.stringsHarmonic,
+    Technical.thumbPosition => SmuflGlyphs.stringsThumbPosition,
+    Technical.snapPizzicato => SmuflGlyphs.pluckedSnapPizzicatoAbove,
+    Technical.fingernails => SmuflGlyphs.pluckedWithFingernails,
+    Technical.golpe => SmuflGlyphs.guitarGolpe,
+    Technical.doubleTongue => SmuflGlyphs.doubleTongueAbove,
+    Technical.tripleTongue => SmuflGlyphs.tripleTongueAbove,
+    Technical.stopped => SmuflGlyphs.brassMuteClosed,
+    Technical.open => SmuflGlyphs.brassMuteOpen,
+    Technical.halfMuted => SmuflGlyphs.brassMuteHalfClosed,
+    Technical.heel => SmuflGlyphs.keyboardPedalHeel1,
+    Technical.toe => SmuflGlyphs.keyboardPedalToe1,
+    Technical.harmonic ||
+    Technical.fingering ||
+    Technical.pluck ||
+    Technical.fret ||
+    Technical.string ||
+    Technical.hammerOn ||
+    Technical.pullOff ||
+    Technical.bend ||
+    Technical.tap ||
+    Technical.hole ||
+    Technical.arrow ||
+    Technical.handbell ||
+    Technical.brassBend ||
+    Technical.flip ||
+    Technical.smear ||
+    Technical.harmonMute ||
+    Technical.otherTechnical => null,
+  };
+
   static SmuflGlyph articulation(
     Articulation articulation, {
     required bool above,

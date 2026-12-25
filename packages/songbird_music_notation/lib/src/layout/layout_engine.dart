@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/painting.dart';
 import 'package:songbird_music_notation/src/layout/barline_metrics.dart';
+import 'package:songbird_music_notation/src/layout/beams_across_staves.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';
@@ -226,11 +227,12 @@ class LayoutEngine {
       final forcedBreak =
           style.honourSystemBreaks &&
           index > start &&
-          score.parts.any(
-            (part) =>
-                index < part.measures.length &&
-                (part.measures[index].printHint?.newSystem ?? false),
-          );
+          score.parts.any((part) {
+            if (index >= part.measures.length) return false;
+            final hint = part.measures[index].printHint;
+            // A measure that begins a page begins a system on it.
+            return hint != null && (hint.newSystem || hint.newPage);
+          });
 
       // A fixed count breaks where it says to, full system or not, because a
       // reader following four-measure phrases wants each line to hold one.
@@ -273,7 +275,26 @@ class LayoutEngine {
         ),
       );
     }
-    return ranges;
+    if (!style.hideEmptyParts) return ranges;
+    // The head of a system is only as wide as the clefs and keys of the parts
+    // that are in it. Which those are is not known before the system has its
+    // last measure, so the lines were broken with room for every part, which
+    // is never too little; kept at that, the notes of a line of strings began
+    // where the seven sharps of a clarinet that is not there would have ended.
+    return [
+      for (final range in ranges)
+        _SystemRange(
+          start: range.start,
+          end: range.end,
+          furniture: _systemStartWidth(
+            score,
+            range.start,
+            contextsByPart,
+            spacing,
+            shown: _partsShownIn(score, range),
+          ),
+        ),
+    ];
   }
 
   /// How wide a measure ends up, given the clef and key printed before it at
@@ -288,19 +309,22 @@ class LayoutEngine {
       math.max(0, furniture + plan.headExtent - plan.leadingWidth);
 
   /// How much room the clef, key and time signature need at the start of a
-  /// system beginning with measure [index].
+  /// system beginning with measure [index]: those of the parts [shown] in it,
+  /// or of every part when that is not said.
   double _systemStartWidth(
     Score score,
     int index,
     List<List<MusicalContext>> contextsByPart,
-    SpacingEngine spacing,
-  ) {
+    SpacingEngine spacing, {
+    Set<Part>? shown,
+  }) {
     var widest = 0.0;
     // A system can begin on a measure that opens with a repeat, which stands
     // between the clef and key reprinted there and the first notes. Left out
     // of the reservation, those notes were placed over it.
     var barline = 0.0;
     for (final part in score.parts) {
+      if (shown != null && !shown.contains(part)) continue;
       if (index >= part.measures.length) continue;
       final left = part.measures[index].leftBarline;
       if (left == null || BarlineMetrics.isPlain(left)) continue;
@@ -311,6 +335,7 @@ class LayoutEngine {
     }
 
     for (var p = 0; p < score.parts.length; p++) {
+      if (shown != null && !shown.contains(score.parts[p])) continue;
       final contexts = contextsByPart[p];
       if (index >= contexts.length) continue;
       final context = contexts[index];
@@ -477,7 +502,10 @@ class LayoutEngine {
     final isLast = range.end == plans.length - 1;
     final nearlyFull = natural >= width * _lastSystemFillThreshold;
     final justify = (!isLast || nearlyFull) && surplus > 0;
-    final stretch = justify && flexible > 0 ? surplus / flexible : 0.0;
+    // Not both ways at once: a line taken as rigid for the little it has to
+    // stretch may still have a rounding residue of it, and stretched as well
+    // as padded it is given the surplus twice and runs past the margin.
+    final stretch = justify && !rigid ? surplus / flexible : 0.0;
     // Between the measures that are printed. One under a multi-measure rest
     // has no width to add to.
     final printed = included
@@ -540,6 +568,7 @@ class LayoutEngine {
               slot: slots[i - range.start],
               context: i < contexts.length ? contexts[i] : MusicalContext(),
               isSystemStart: i == range.start,
+              isSystemEnd: i == range.end,
             ),
           );
         }
@@ -564,7 +593,13 @@ class LayoutEngine {
           // first part out does not take the endings with it.
           endingsPart: built.isEmpty ? score.parts.first : null,
         );
-        built.add(_BuiltStaff(partIndex: p, layout: builder.build(entries)));
+        built.add(
+          _BuiltStaff(
+            partIndex: p,
+            layout: builder.build(entries),
+            undrawnStems: builder.undrawnStems,
+          ),
+        );
       }
     }
 
@@ -616,6 +651,15 @@ class LayoutEngine {
       spannerIndex: spannerIndex,
     );
 
+    _addBeamsAcrossStaves(
+      score: score,
+      range: range,
+      built: built,
+      staves: staves,
+      elements: systemElements,
+      top: systemTop,
+    );
+
     final contentBottom = built.isEmpty ? 0.0 : built.last.layout.contentBottom;
 
     return SystemLayout(
@@ -639,15 +683,18 @@ class LayoutEngine {
     final all = Set<Part>.identity()..addAll(score.parts);
     if (!style.hideEmptyParts) return all;
     final playing = Set<Part>.identity()
-      ..addAll(score.parts.where((part) => !_hasOnlyRests(part, range)));
+      ..addAll(score.parts.where((part) => !_printsOnlyRests(part, range)));
     return playing.isEmpty ? all : playing;
   }
 
-  /// Whether [part] has nothing but rests written in the measures of [range].
+  /// Whether [part] has nothing but rests printed in the measures of [range].
   ///
   /// Asked of what is printed and not only of what sounds: a chord symbol or a
   /// tempo mark over a resting staff is written there for somebody to read.
-  bool _hasOnlyRests(Part part, _SystemRange range) {
+  /// A direction that prints nothing of its own is not: the end of a hairpin
+  /// or of an 8va belongs to what began on an earlier line, and a pedal mark
+  /// is not drawn at all.
+  bool _printsOnlyRests(Part part, _SystemRange range) {
     for (var i = range.start; i <= range.end; i++) {
       if (i >= part.measures.length) break;
       for (final event in part.measures[i].events) {
@@ -655,7 +702,20 @@ class LayoutEngine {
           Rest() => false,
           final Chord chord => chord.isPrinted || chord.lyrics.isNotEmpty,
           final Direction direction => direction.types.any(
-            (type) => type is! UnknownDirection,
+            (type) => switch (type) {
+              DynamicsDirection() ||
+              WordsDirection() ||
+              MetronomeDirection() ||
+              RehearsalDirection() ||
+              SegnoDirection() ||
+              CodaDirection() => true,
+              WedgeDirection(:final type) =>
+                type == WedgeType.crescendo || type == WedgeType.diminuendo,
+              OctaveShiftDirection(:final type) =>
+                type == OctaveShiftType.up || type == OctaveShiftType.down,
+              BracketDirection(:final type) => type == BracketType.start,
+              PedalDirection() || UnknownDirection() => false,
+            },
           ),
           _ => true,
         };
@@ -754,6 +814,198 @@ class LayoutEngine {
     }
   }
 
+  /// The beams that join notes on two staves of an instrument, and the stems
+  /// that end at them.
+  ///
+  /// Drawn here for the reason the slurs between staves are: how long a stem
+  /// from the left hand to a beam shared with the right has to be depends on
+  /// where both staves were put. Left to the staves, each note of such a
+  /// group was printed on its own with a flag.
+  void _addBeamsAcrossStaves({
+    required Score score,
+    required _SystemRange range,
+    required List<_BuiltStaff> built,
+    required List<StaffLayout> staves,
+    required List<LayoutElement> elements,
+    required double top,
+  }) {
+    // Each stem left undrawn, with its notes in the system's own y.
+    final stems = Map<Chord, UndrawnStem>.identity();
+    final tops = Map<Chord, double>.identity();
+    final bottoms = Map<Chord, double>.identity();
+    for (var i = 0; i < built.length; i++) {
+      final offset = staves[i].pageTop - top;
+      for (final stem in built[i].undrawnStems) {
+        stems[stem.chord] = stem;
+        tops[stem.chord] = stem.top + offset;
+        bottoms[stem.chord] = stem.bottom + offset;
+      }
+    }
+    if (stems.isEmpty) return;
+
+    for (final part in score.parts) {
+      for (var m = range.start; m <= range.end; m++) {
+        if (m >= part.measures.length) break;
+        for (final group in beamGroupsAcrossStaves(part.measures[m])) {
+          final chords = [
+            for (final chord in group)
+              if (stems.containsKey(chord)) chord,
+          ];
+          if (chords.length < 2) continue;
+          final first = chords.first;
+          final last = chords.last;
+          final firstX = stems[first]!.x;
+
+          final scale = stems[first]!.scale;
+          final thickness = style.lines.beamThickness * scale;
+          final gap = style.lines.beamSpacing * scale;
+          final levels = chords
+              .map((chord) => chord.rhythm.type.flagCount)
+              .reduce(math.max);
+          // From the outside of the outermost beam to the inside of the one
+          // nearest the notes.
+          double depthOf(int beams) =>
+              (beams - 1) * (thickness + gap) + thickness;
+          final depth = depthOf(levels);
+          final forInnerBeams = math.max(0, levels - 2) * (thickness + gap);
+
+          // Between the two hands where there is room for it: under the
+          // notes whose stems go down and over the ones whose stems go up,
+          // halfway from the one to the other. Otherwise on the side the
+          // first stem points to, past every note of the group.
+          final lowestOfStemsDown = [
+            for (final chord in chords)
+              if (!stems[chord]!.up) bottoms[chord]!,
+          ].fold(double.negativeInfinity, math.max);
+          final highestOfStemsUp = [
+            for (final chord in chords)
+              if (stems[chord]!.up) tops[chord]!,
+          ].fold(double.infinity, math.min);
+          final between =
+              lowestOfStemsDown.isFinite &&
+              highestOfStemsUp.isFinite &&
+              highestOfStemsUp - lowestOfStemsDown > depth + 1;
+          final above = !between && stems[first]!.up;
+
+          // The top of the stack of beams at the first stem, and how it
+          // climbs or falls from there.
+          var slope = 0.0;
+          double stackTop;
+          if (between) {
+            stackTop = (lowestOfStemsDown + highestOfStemsUp) / 2 - depth / 2;
+          } else {
+            // As a beam on one staff: it follows the notes, gently, and is
+            // moved out until no stem is shorter than a stem may be.
+            final span = stems[last]!.x - firstX;
+            final outerOf = above ? tops : bottoms;
+            slope = span == 0
+                ? 0.0
+                : ((outerOf[last]! - outerOf[first]!) / span).clamp(
+                    -0.25,
+                    0.25,
+                  );
+            final length = style.stemLength * scale + forInnerBeams;
+            var outer = above
+                ? tops[first]! - length
+                : bottoms[first]! + length;
+            for (final chord in chords) {
+              final stem = stems[chord]!;
+              final at = outer + slope * (stem.x - firstX);
+              final shortfall =
+                  style.minimumStemLength * stem.scale +
+                  forInnerBeams -
+                  (above ? tops[chord]! - at : at - bottoms[chord]!);
+              if (shortfall > 0) outer += above ? -shortfall : shortfall;
+            }
+            stackTop = above ? outer : outer - depth;
+          }
+          double stackTopAt(double x) => stackTop + slope * (x - firstX);
+
+          // The beams are counted from the far end of the stems that go up,
+          // when there are any, and from that of the stems that go down when
+          // the whole group hangs from its beam.
+          final countedFromTop = between || above;
+          double beamCentreAt(double x, int level) {
+            final inwards = (level - 1) * (thickness + gap) + thickness / 2;
+            return countedFromTop
+                ? stackTopAt(x) + inwards
+                : stackTopAt(x) + depth - inwards;
+          }
+
+          for (final chord in chords) {
+            final stem = stems[chord]!;
+            final own = depthOf(chord.rhythm.type.flagCount);
+            // A stem goes through the beams of its own note to the far side
+            // of the last of them.
+            final isBelowTheBeams = tops[chord]! > stackTopAt(stem.x);
+            final end = isBelowTheBeams
+                ? (countedFromTop
+                      ? stackTopAt(stem.x)
+                      : stackTopAt(stem.x) + depth - own)
+                : (countedFromTop
+                      ? stackTopAt(stem.x) + own
+                      : stackTopAt(stem.x) + depth);
+            elements.add(
+              LineElement(
+                from: Offset(stem.x, stem.up ? bottoms[chord]! : tops[chord]!),
+                to: Offset(stem.x, end),
+                thickness: style.lines.stemThickness * stem.scale,
+                role: ElementRole.stem,
+                source: chord,
+                owner: chord,
+              ),
+            );
+          }
+
+          for (var level = 1; level <= levels; level++) {
+            var from = -1;
+            for (var i = 0; i < chords.length; i++) {
+              final hasLevel = chords[i].beams.any(
+                (beam) => beam.level == level,
+              );
+              if (hasLevel && from < 0) from = i;
+              final ends = !hasLevel || i == chords.length - 1;
+              if (!ends || from < 0) continue;
+              final to = hasLevel ? i : i - 1;
+
+              var leftX = stems[chords[from]]!.x;
+              var rightX = stems[chords[to]]!.x;
+              if (to == from) {
+                // A lone short note inside the group has a hook: back
+                // towards the note before when the file says so, and at the
+                // end of the group whatever it says, where there is nothing
+                // after it to reach towards.
+                final state = chords[from].beams
+                    .firstWhere((beam) => beam.level == level)
+                    .state;
+                final backward =
+                    state == BeamState.backwardHook ||
+                    (state != BeamState.forwardHook &&
+                        from == chords.length - 1);
+                if (backward) {
+                  leftX -= 1;
+                } else {
+                  rightX += 1;
+                }
+              }
+              elements.add(
+                BeamElement(
+                  left: Offset(leftX, beamCentreAt(leftX, level)),
+                  right: Offset(rightX, beamCentreAt(rightX, level)),
+                  thickness: thickness,
+                  role: ElementRole.beam,
+                  source: chords[from],
+                  owner: chords[from],
+                ),
+              );
+              from = -1;
+            }
+          }
+        }
+      }
+    }
+  }
+
   /// Barlines that run between staves, part brackets and part names.
   List<LayoutElement> _buildSystemFurniture({
     required Score score,
@@ -796,58 +1048,28 @@ class LayoutEngine {
           // What says at a glance that two staves are one instrument. The line
           // above only joins them; the brace is what makes them a keyboard.
           ..add(_brace(topY, bottomY, at: _braceEdge, source: part));
-        // The barline between the staves of one part matches the one drawn on
-        // each staff, so a closing repeat runs through the brace unbroken.
-        // Which barline that is has to be decided the same way here as there:
-        // asking only for the right one left a stray stroke across the gap at
-        // an opening repeat, standing beside the repeat the staves had drawn.
-        void connect(BarlineMetrics shape, double left) {
-          for (final piece in shape.pieces) {
-            if (piece.isDots) continue;
-            elements.add(
-              LineElement(
-                from: Offset(left + piece.centre, topY),
-                to: Offset(left + piece.centre, bottomY),
-                thickness: piece.thickness,
-                role: ElementRole.barline,
-                source: part,
-              ),
-            );
+        // The barline between the staves of one part is the one drawn on each
+        // staff, carried across the gap, so that a closing repeat runs through
+        // the brace unbroken. It is taken from what the staff drew and not
+        // decided again here: which barlines a measure prints depends on its
+        // neighbours and on where the system breaks, and decided twice the
+        // two disagreed, with a stray stroke across the gap beside a barline
+        // the staves had left out.
+        for (final element in staves[index].elements) {
+          if (element is! LineElement || element.role != ElementRole.barline) {
+            continue;
           }
-        }
-
-        for (final slot in slots) {
-          final measure = slot.index < part.measures.length
-              ? part.measures[slot.index]
-              : null;
-
-          if (measure?.leftBarline != null) {
-            final opening = BarlineMetrics.of(
-              measure!.leftBarline,
-              style,
-              metrics,
-            );
-            connect(
-              opening,
-              BarlineMetrics.leftEdgeOfOpeningBarline(
-                part,
-                slot,
-                style,
-                metrics,
-              ),
-            );
-          }
-
-          if (BarlineMetrics.yieldsToNext(part, slot.index)) continue;
-          // As on the staves: a multi-measure rest has one barline, after
-          // the last measure it stands for.
-          if (multiMeasureRests.hides(slot.index + 1)) continue;
-          final shape = BarlineMetrics.of(
-            measure?.rightBarline,
-            style,
-            metrics,
+          elements.add(
+            LineElement(
+              from: Offset(element.from.dx, topY),
+              to: Offset(element.from.dx, bottomY),
+              thickness: element.thickness,
+              dashLength: element.dashLength,
+              gapLength: element.gapLength,
+              role: ElementRole.barline,
+              source: part,
+            ),
           );
-          connect(shape, slot.right - shape.width);
         }
       }
       index = last + 1;
@@ -1232,8 +1454,12 @@ class _BuiltStaff {
   _BuiltStaff({
     required this.partIndex,
     required this.layout,
+    required this.undrawnStems,
   });
 
   final int partIndex;
   final StaffLayout layout;
+
+  /// The stems the staff left for the system to draw.
+  final List<UndrawnStem> undrawnStems;
 }

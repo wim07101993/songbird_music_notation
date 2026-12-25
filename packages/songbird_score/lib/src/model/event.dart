@@ -213,6 +213,7 @@ class Chord extends MusicalEvent {
     super.voice,
     super.staff,
     this.stem = StemDirection.none,
+    this.printStem = true,
     this.beams = const [],
     this.articulations = const [],
     this.ornaments = const [],
@@ -236,6 +237,14 @@ class Chord extends MusicalEvent {
 
   /// The stem direction, or [StemDirection.none] to let layout decide.
   StemDirection stem;
+
+  /// Whether the stem is drawn.
+  ///
+  /// A file writes a note without one where its head alone is the notation:
+  /// the notes of a chant, the slashes that stand for the beats of a bar. Not
+  /// the same as [stem] being [StemDirection.none], which says that the file
+  /// left the direction open.
+  bool printStem;
 
   /// Beams by level, empty for an unbeamed note.
   List<Beam> beams;
@@ -311,6 +320,7 @@ class Chord extends MusicalEvent {
     voice: voice,
     staff: staff,
     stem: stem,
+    printStem: printStem,
     beams: [...beams],
     articulations: [...articulations],
     ornaments: [...ornaments],

@@ -37,6 +37,39 @@ void main() {
     }
   });
 
+  test('a slur over whole notes begins and ends at their noteheads', () {
+    // A whole note has no stem, and where its stem ended was taken to be the
+    // top line of the staff. A slur over two of them low on the staff hung
+    // from up there, three spaces from the notes it joins.
+    const start = '<slur type="start" placement="above"/>';
+    final staff = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E4', type: 'whole', duration: 16, notations: start)}
+</measure>
+<measure number="2">
+  ${noteXml('F4', type: 'whole', duration: 16, notations: '<slur type="stop"/>')}
+</measure>'''),
+          width: 60,
+        )
+        .systems
+        .single
+        .staves
+        .single;
+    final slur = staff.elements.whereType<CurveElement>().singleWhere(
+      (element) => element.role == ElementRole.slur,
+    );
+    final [first, last] = [
+      for (final element in staff.elements)
+        if (element.role == ElementRole.notehead) element.bounds,
+    ];
+    for (final (end, head) in [(slur.start, first), (slur.end, last)]) {
+      expect(end.dy, lessThan(head.top));
+      expect(head.top - end.dy, lessThan(1.5));
+    }
+  });
+
   test('a slur arches over the accidentals it passes, not just the notes', () {
     // The arch was measured against the noteheads under it. A flat stands most
     // of a staff space higher than the note it belongs to, so a slur that
