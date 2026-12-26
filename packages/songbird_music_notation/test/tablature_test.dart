@@ -172,4 +172,34 @@ void main() {
       expect(hit.event, same(number.owner));
     }
   });
+
+  test('a tap and a bend are written over the figures they are said of', () {
+    // A tablature says the string and the finger by where a figure stands,
+    // and nothing was written over it at all: nor what it does not say.
+    final score = buildTabScore();
+    final chords = score.parts.single.measures.single.events
+        .whereType<Chord>()
+        .toList();
+    chords.first.notes.single.tap = const Tap();
+    chords.last.notes.last.bends = const [Bend(semitones: 2)];
+
+    final staff = LayoutEngine(
+      font: font,
+    ).layout(score, width: 120).systems.single.staves.single;
+    final written = staff.elements
+        .whereType<TextElement>()
+        .where((text) => text.role == ElementRole.technique)
+        .toList();
+    expect(written.map((text) => text.text), ['T', 'full']);
+    for (final text in written) {
+      expect(text.bounds.bottom, lessThan(0), reason: '${text.text} is on it');
+    }
+    // And not the string of the note, which its figure stands on.
+    expect(
+      staff.elements.whereType<GlyphElement>().where(
+        (glyph) => glyph.role == ElementRole.technique,
+      ),
+      isEmpty,
+    );
+  });
 }

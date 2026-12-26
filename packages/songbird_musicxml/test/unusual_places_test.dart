@@ -143,7 +143,8 @@ void main() {
         ).score,
       ).single;
       expect(chord.articulations, [model.Articulation.accent]);
-      expect(chord.ornaments, [model.Ornament.tremolo]);
+      expect(chord.ornaments, isEmpty);
+      expect(chord.tremolo!.marks, 3);
       expect(chord.fermatas, hasLength(1));
       expect(chord.arpeggiate, isTrue);
     });
@@ -327,6 +328,124 @@ void main() {
               as model.Rest;
       expect(rest.isMeasureRest, isFalse);
       expect(rest.duration, model.Fraction(1));
+    });
+  });
+
+  group('hammer-ons on two strings at once', () {
+    String hammered(String end, {int? string}) =>
+        '<technical><hammer-on type="$end" number="1">'
+        '${end == 'start' ? 'H' : ''}</hammer-on>'
+        '${string == null ? '' : '<string>$string</string>'}</technical>';
+
+    /// Each hammer-on of [score] as the two pitches it joins.
+    List<String> hammerOnsOf(model.Score score) => [
+      for (final hammerOn
+          in score.parts.single.spanners.whereType<model.HammerOn>())
+        [
+          (hammerOn.start as model.Chord).notes[hammerOn.startNoteIndex].pitch,
+          'to',
+          (hammerOn.end as model.Chord).notes[hammerOn.endNoteIndex].pitch,
+        ].join(' '),
+    ];
+
+    test('each join the notes on their own string', () {
+      // A file numbers both of them 1, and writes the notes they end on
+      // from the top down where it wrote the ones they begin on from the
+      // bottom up. The strings say which belongs to which.
+      final result = read(
+        '<measure number="1">$attributes'
+        '${note('E', 4, 24, 'half', notations: hammered('start', string: 4))}'
+        '${note('B', 4, 24, 'half', chord: true, notations: hammered('start', string: 2))}'
+        '${note('C', 5, 24, 'half', notations: hammered('stop', string: 2))}'
+        '${note('F', 4, 24, 'half', chord: true, notations: hammered('stop', string: 4))}'
+        '</measure>',
+      );
+      expect(result.warnings, isEmpty);
+      expect(
+        hammerOnsOf(result.score),
+        unorderedEquals(['E4 to F4', 'B4 to C5']),
+      );
+    });
+
+    test('are joined in the order they are written '
+        'where no string is named', () {
+      final result = read(
+        '<measure number="1">$attributes'
+        '${note('E', 4, 24, 'half', notations: hammered('start'))}'
+        '${note('B', 4, 24, 'half', chord: true, notations: hammered('start'))}'
+        '${note('F', 4, 24, 'half', notations: hammered('stop'))}'
+        '${note('C', 5, 24, 'half', chord: true, notations: hammered('stop'))}'
+        '</measure>',
+      );
+      expect(result.warnings, isEmpty);
+      expect(hammerOnsOf(result.score), ['E4 to F4', 'B4 to C5']);
+    });
+  });
+
+  group('a hammer-on or a pull-off with one end', () {
+    test('is reported when nothing ends it, and the chord still names it', () {
+      final result = read(
+        '<measure number="1">$attributes'
+        '${note('E', 4, 48, 'whole', notations: '<technical><hammer-on type="start">H</hammer-on></technical>')}'
+        '</measure>',
+      );
+      expect(result.warnings, ['a hammer-on starts but never ends']);
+      expect(result.score.parts.single.spanners, isEmpty);
+      expect(chordsOf(result.score).single.technicals, [
+        model.Technical.hammerOn,
+      ]);
+    });
+
+    test('is reported when nothing began it', () {
+      final result = read(
+        '<measure number="1">$attributes'
+        '${note('E', 4, 48, 'whole', notations: '<technical><pull-off type="stop"/></technical>')}'
+        '</measure>',
+      );
+      expect(result.warnings, ['a pull-off ends without starting']);
+      expect(result.score.parts.single.spanners, isEmpty);
+    });
+  });
+
+  group('the text of a syllable', () {
+    model.Lyric lyricOf(String lyric) => chordsOf(
+      read('''
+<measure number="1">$attributes
+  <note><pitch><step>C</step><octave>5</octave></pitch>
+    <duration>48</duration><voice>1</voice><type>whole</type>
+    <lyric number="1">$lyric</lyric>
+  </note>
+</measure>''').score,
+    ).single.lyrics.single;
+
+    test('is one syllable where it is written in two pieces '
+        'with no sign between them', () {
+      // A file sets part of a syllable in another face by writing it as two
+      // texts. Only an elision between them makes two syllables of them.
+      final lyric = lyricOf(
+        '<syllabic>begin</syllabic><text>Al</text>'
+        '<text font-style="italic">le</text>',
+      );
+      expect(lyric.text, 'Alle');
+      expect(lyric.syllabic, model.Syllabic.begin);
+      expect(lyric.elision, isNull);
+      expect(lyric.joinedSyllables, isEmpty);
+      expect(lyric.printedText, 'Alle');
+    });
+
+    test('is that of the first where a sign joins a second to it', () {
+      final lyric = lyricOf(
+        '<syllabic>end</syllabic><text>ta</text><elision>&#x203F;</elision>'
+        '<syllabic>begin</syllabic><text>in</text>',
+      );
+      expect(lyric.text, 'ta');
+      expect(lyric.syllabic, model.Syllabic.end);
+      expect(lyric.elision, '\u203F');
+      expect(lyric.joinedSyllables.single.text, 'in');
+      expect(lyric.joinedSyllables.single.syllabic, model.Syllabic.begin);
+      expect(lyric.printedText, 'ta\u203Fin');
+      // The word that begins on this note goes on under the next one.
+      expect(lyric.syllabicOfLastSyllable, model.Syllabic.begin);
     });
   });
 }

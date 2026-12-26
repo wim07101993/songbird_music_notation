@@ -334,6 +334,10 @@ class _PartReader {
   /// the tie may start in a voice written further down.
   final List<_PendingTieEnd> _pendingTieEnds = [];
 
+  /// Hammer-ons and pull-offs waiting for the note they end on, in the order
+  /// they were read.
+  final List<_OpenHammerOnOrPullOff> _openHammerOnsAndPullOffs = [];
+
   void read(dom.ScorePartwisePart source) {
     for (final domMeasure in source.measure) {
       part.measures.add(_readMeasure(domMeasure));
@@ -663,6 +667,28 @@ class _PartReader {
       return _ReadNote(rest, isChordMember: false);
     }
 
+    // What is said of how this one note is played. A chord's notes each
+    // have their own: a finger, a string, how far that string is bent.
+    final technicalItems = [
+      for (final notations in source.notationsElements)
+        for (final item in notations.items) ...?item.technical?.items,
+    ];
+    final hole = technicalItems.map((item) => item.hole).nonNulls.firstOrNull;
+    final arrow = technicalItems.map((item) => item.arrow).nonNulls.firstOrNull;
+    final handbell = technicalItems
+        .map((item) => item.handbell)
+        .nonNulls
+        .firstOrNull;
+    final harmonMute = technicalItems
+        .map((item) => item.harmonMute)
+        .nonNulls
+        .firstOrNull;
+    final tap = technicalItems.map((item) => item.tap).nonNulls.firstOrNull;
+    final otherTechnical = technicalItems
+        .map((item) => item.otherTechnical)
+        .nonNulls
+        .firstOrNull;
+
     final note = model.Note(
       pitch: _readPitch(source.pitchElements.firstOrNull),
       unpitchedPosition: _readUnpitched(source.unpitchedElements.firstOrNull),
@@ -718,6 +744,32 @@ class _PartReader {
           model.Harmonic.artificial,
         _ => model.Harmonic.unspecified,
       },
+      // A bend and the release after it are two elements on the one note,
+      // so every one of them is kept, in the order they come.
+      bends: [
+        for (final item in technicalItems)
+          if (item.bend case final bend?) _bend(bend),
+      ],
+      hole: hole == null ? null : _hole(hole),
+      arrow: arrow == null ? null : _arrow(arrow),
+      handbell: handbell == null ? null : _handbell(handbell.value),
+      harmonMute: harmonMute == null ? null : _harmonMute(harmonMute),
+      tap: tap == null
+          ? null
+          : model.Tap(
+              text: tap.value.trim(),
+              hand: switch (tap.hand) {
+                dom.TapHand.left => model.Hand.left,
+                dom.TapHand.right => model.Hand.right,
+                null => null,
+              },
+            ),
+      otherTechnical: otherTechnical == null
+          ? null
+          : model.OtherTechnical(
+              text: otherTechnical.value.trim(),
+              smuflGlyph: otherTechnical.smufl,
+            ),
     );
 
     for (final tie in source.tieElements) {
@@ -747,6 +799,7 @@ class _PartReader {
       }
       _readNotations(previousChord, source, voice, isChordMember: true);
       _registerTies(previousChord, note, source, voice);
+      _readHammerOnsAndPullOffs(previousChord, note, technicalItems, voice);
       return _ReadNote(previousChord, isChordMember: true);
     }
 
@@ -783,6 +836,7 @@ class _PartReader {
     );
     _readNotations(chord, source, voice, isChordMember: false);
     _registerTies(chord, note, source, voice);
+    _readHammerOnsAndPullOffs(chord, note, technicalItems, voice);
     return _ReadNote(chord, isChordMember: false);
   }
 
@@ -874,25 +928,37 @@ class _PartReader {
   List<model.Lyric> _readLyrics(dom.Note source) {
     final lyrics = <model.Lyric>[];
     for (final lyric in source.lyricElements) {
-      final buffer = StringBuffer();
-      var syllabic = model.Syllabic.single;
-      String? elision;
+      // The syllables sung to the note, in order. There is one unless an
+      // elision says that another begins: two texts with nothing between
+      // them are one syllable in two faces. Each has the sign that joins the
+      // next to it, where a next one follows.
+      final syllables = [model.JoinedSyllable(text: '')];
       var extend = false;
       for (final item in lyric.items) {
-        if (item.text != null) buffer.write(item.text!.value);
-        if (item.syllabic != null) syllabic = _syllabic(item.syllabic!);
-        if (item.elision != null) elision = item.elision!.value;
+        final syllable = syllables.last;
+        if (item.text != null) syllable.text += item.text!.value;
+        if (item.syllabic != null) {
+          syllable.syllabic = _syllabic(item.syllabic!);
+        }
+        if (item.elision != null) {
+          syllable.elision = item.elision!.value;
+          syllables.add(model.JoinedSyllable(text: ''));
+        }
         if (item.extend != null) extend = true;
       }
-      if (buffer.isEmpty && !extend) continue;
+      if (syllables.every((syllable) => syllable.text.isEmpty) && !extend) {
+        continue;
+      }
+      final first = syllables.first;
       lyrics.add(
         model.Lyric(
-          text: buffer.toString(),
+          text: first.text,
           number: int.tryParse(lyric.number ?? '') ?? lyrics.length + 1,
-          syllabic: syllabic,
+          syllabic: first.syllabic,
           name: lyric.name,
           extend: extend,
-          elision: elision,
+          elision: first.elision,
+          joinedSyllables: syllables.sublist(1),
           placement: _placement(lyric.placement) ?? model.Placement.below,
         ),
       );
@@ -1184,6 +1250,93 @@ class _PartReader {
     );
   }
 
+  /// Reads the hammer-ons and pull-offs written on [note]: one that begins
+  /// there waits for its other end, and one that ends there is joined to the
+  /// note it began on.
+  ///
+  /// An end is that of the one of its kind and number that is waiting. Where
+  /// several are, the notes of a chord hammered together and all numbered 1,
+  /// it is the one on the string [note] is on, then the one in its voice,
+  /// then the one that has waited longest.
+  void _readHammerOnsAndPullOffs(
+    model.Chord chord,
+    model.Note note,
+    List<dom.TechnicalItem> technicalItems,
+    int voice,
+  ) {
+    for (final item in technicalItems) {
+      final element = item.hammerOn ?? item.pullOff;
+      if (element == null) continue;
+      final isPullOff = item.pullOff != null;
+      if (element.type == dom.StartStop.start) {
+        _openHammerOnsAndPullOffs.add(
+          _OpenHammerOnOrPullOff(
+            chord,
+            note,
+            element,
+            isPullOff: isPullOff,
+            voice: voice,
+          ),
+        );
+        continue;
+      }
+
+      final waiting = [
+        for (final open in _openHammerOnsAndPullOffs)
+          if (open.isPullOff == isPullOff &&
+              open.element.number == element.number &&
+              // One that begins on this very note is the next one along,
+              // whichever of the two the file wrote first.
+              !identical(open.note, note))
+            open,
+      ];
+      final open =
+          waiting
+              .where(
+                (open) =>
+                    note.string != null && open.note.string == note.string,
+              )
+              .firstOrNull ??
+          waiting.where((open) => open.voice == voice).firstOrNull ??
+          waiting.firstOrNull;
+      if (open == null) {
+        warnings.add(
+          'a ${isPullOff ? 'pull-off' : 'hammer-on'} ends without starting',
+        );
+        continue;
+      }
+      _openHammerOnsAndPullOffs.remove(open);
+
+      // What is written over it is said where it begins. An element with
+      // nothing in it leaves the letter to whoever draws it.
+      final text = open.element.value.trim();
+      final placement = _placement(
+        open.element.placement ?? element.placement,
+      );
+      part.spanners.add(
+        isPullOff
+            ? model.PullOff(
+                start: open.chord,
+                end: chord,
+                startNoteIndex: open.chord.notes.indexOf(open.note),
+                endNoteIndex: chord.notes.indexOf(note),
+                number: element.number ?? 1,
+                text: text.isEmpty ? null : text,
+                placement: placement,
+              )
+            : model.HammerOn(
+                start: open.chord,
+                end: chord,
+                startNoteIndex: open.chord.notes.indexOf(open.note),
+                endNoteIndex: chord.notes.indexOf(note),
+                number: element.number ?? 1,
+                text: text.isEmpty ? null : text,
+                placement: placement,
+              ),
+      );
+    }
+  }
+
   void _handleSpanner({
     required String kind,
     required int number,
@@ -1267,6 +1420,15 @@ class _PartReader {
       warnings.add('${entry.key.split(':').first} starts but never ends');
     }
     _pending.clear();
+    // Nothing of a hammer-on or a pull-off is left on its note to write it
+    // from again, as a tie leaves its state: the chord still names it among
+    // its techniques, and that it was dropped is said here.
+    for (final open in _openHammerOnsAndPullOffs) {
+      warnings.add(
+        'a ${open.isPullOff ? 'pull-off' : 'hammer-on'} starts but never ends',
+      );
+    }
+    _openHammerOnsAndPullOffs.clear();
     for (final open in _pendingTies) {
       warnings.add('a tie starts on ${open.note.displayPitch} but never ends');
       // The note keeps what the file said of it: it may be left to ring, or
@@ -1412,17 +1574,18 @@ class _PartReader {
 
     final metronome = item.metronome;
     if (metronome != null) {
-      String? beatUnit;
+      model.NoteType? beatUnit;
       var beatUnitDots = 0;
-      String? secondBeatUnit;
+      model.NoteType? secondBeatUnit;
       var secondBeatUnitDots = 0;
       double? perMinute;
       for (final entry in metronome.items) {
         if (entry.beatUnit != null) {
+          final unit = model.NoteType.fromXmlName(entry.beatUnit!.xmlValue);
           if (beatUnit == null) {
-            beatUnit = entry.beatUnit!.xmlValue;
+            beatUnit = unit;
           } else {
-            secondBeatUnit = entry.beatUnit!.xmlValue;
+            secondBeatUnit = unit;
           }
         }
         if (entry.beatUnitDot != null) {
@@ -1690,6 +1853,27 @@ class _PendingSpanner {
   final model.Spanner Function(model.MusicalEvent, model.MusicalEvent) build;
 }
 
+/// A hammer-on or a pull-off that has begun and waits for the note it ends
+/// on.
+class _OpenHammerOnOrPullOff {
+  _OpenHammerOnOrPullOff(
+    this.chord,
+    this.note,
+    this.element, {
+    required this.isPullOff,
+    required this.voice,
+  });
+
+  final model.Chord chord;
+  final model.Note note;
+
+  /// The element that begins it, which says what is written over it.
+  final dom.HammerOnPullOff element;
+
+  final bool isPullOff;
+  final int voice;
+}
+
 class _PendingTie {
   _PendingTie(
     this.chord,
@@ -1920,10 +2104,114 @@ model.Ornament? _ornament(String? name) => switch (name) {
   'mordent' => model.Ornament.mordent,
   'inverted-mordent' => model.Ornament.invertedMordent,
   'schleifer' => model.Ornament.schleifer,
-  'tremolo' => model.Ornament.tremolo,
   'haydn' => model.Ornament.haydn,
   'other-ornament' => model.Ornament.otherOrnament,
   _ => null,
+};
+
+model.Bend _bend(dom.Bend bend) => model.Bend(
+  semitones: bend.bendAlter,
+  preBend: bend.preBend != null,
+  release: bend.release != null,
+  withBar: bend.withBar?.value.trim(),
+  shape: switch (bend.shape) {
+    dom.BendShape.angled => model.BendShape.angled,
+    dom.BendShape.curved => model.BendShape.curved,
+    null => null,
+  },
+);
+
+model.Hole _hole(dom.Hole hole) => model.Hole(
+  openness: switch (hole.holeClosed.value) {
+    dom.HoleClosedValue.yes => model.Openness.closed,
+    dom.HoleClosedValue.no => model.Openness.open,
+    dom.HoleClosedValue.half => model.Openness.half,
+  },
+  closedHalf: switch (hole.holeClosed.location) {
+    dom.HoleClosedLocation.right => model.ClosedHalf.right,
+    dom.HoleClosedLocation.bottom => model.ClosedHalf.bottom,
+    dom.HoleClosedLocation.left => model.ClosedHalf.left,
+    dom.HoleClosedLocation.top => model.ClosedHalf.top,
+    null => null,
+  },
+  type: hole.holeType,
+  shape: hole.holeShape,
+);
+
+model.HarmonMute _harmonMute(dom.HarmonMute mute) => model.HarmonMute(
+  openness: switch (mute.harmonClosed.value) {
+    dom.HarmonClosedValue.yes => model.Openness.closed,
+    dom.HarmonClosedValue.no => model.Openness.open,
+    dom.HarmonClosedValue.half => model.Openness.half,
+  },
+  closedHalf: switch (mute.harmonClosed.location) {
+    dom.HarmonClosedLocation.right => model.ClosedHalf.right,
+    dom.HarmonClosedLocation.bottom => model.ClosedHalf.bottom,
+    dom.HarmonClosedLocation.left => model.ClosedHalf.left,
+    dom.HarmonClosedLocation.top => model.ClosedHalf.top,
+    null => null,
+  },
+);
+
+/// The arrow a file writes at a note: one that goes round in a circle if it
+/// says so, and one that points upwards if it does not say which way.
+model.Arrow _arrow(dom.Arrow arrow) {
+  final rotation = arrow.circularArrow;
+  if (rotation != null) {
+    return model.Arrow.circular(
+      switch (rotation) {
+        dom.CircularArrow.clockwise => model.ArrowRotation.clockwise,
+        dom.CircularArrow.anticlockwise => model.ArrowRotation.anticlockwise,
+      },
+      smuflGlyph: arrow.smufl,
+    );
+  }
+  return model.Arrow(
+    direction: switch (arrow.arrowDirection) {
+      dom.ArrowDirection.left => model.ArrowDirection.left,
+      dom.ArrowDirection.up || null => model.ArrowDirection.up,
+      dom.ArrowDirection.right => model.ArrowDirection.right,
+      dom.ArrowDirection.down => model.ArrowDirection.down,
+      dom.ArrowDirection.northwest => model.ArrowDirection.northwest,
+      dom.ArrowDirection.northeast => model.ArrowDirection.northeast,
+      dom.ArrowDirection.southeast => model.ArrowDirection.southeast,
+      dom.ArrowDirection.southwest => model.ArrowDirection.southwest,
+      dom.ArrowDirection.leftRight => model.ArrowDirection.leftRight,
+      dom.ArrowDirection.upDown => model.ArrowDirection.upDown,
+      dom.ArrowDirection.northwestSoutheast =>
+        model.ArrowDirection.northwestSoutheast,
+      dom.ArrowDirection.northeastSouthwest =>
+        model.ArrowDirection.northeastSouthwest,
+      dom.ArrowDirection.other => model.ArrowDirection.other,
+    },
+    style: switch (arrow.arrowStyle) {
+      dom.ArrowStyle.single => model.ArrowStyle.single,
+      dom.ArrowStyle.doubleValue => model.ArrowStyle.double,
+      dom.ArrowStyle.filled => model.ArrowStyle.filled,
+      dom.ArrowStyle.hollow => model.ArrowStyle.hollow,
+      dom.ArrowStyle.paired => model.ArrowStyle.paired,
+      dom.ArrowStyle.combined => model.ArrowStyle.combined,
+      dom.ArrowStyle.other => model.ArrowStyle.other,
+      null => null,
+    },
+    headOnly: arrow.arrowhead != null,
+    smuflGlyph: arrow.smufl,
+  );
+}
+
+model.HandbellTechnique _handbell(dom.HandbellValue value) => switch (value) {
+  dom.HandbellValue.belltree => model.HandbellTechnique.belltree,
+  dom.HandbellValue.damp => model.HandbellTechnique.damp,
+  dom.HandbellValue.echo => model.HandbellTechnique.echo,
+  dom.HandbellValue.gyro => model.HandbellTechnique.gyro,
+  dom.HandbellValue.handMartellato => model.HandbellTechnique.handMartellato,
+  dom.HandbellValue.malletLift => model.HandbellTechnique.malletLift,
+  dom.HandbellValue.malletTable => model.HandbellTechnique.malletTable,
+  dom.HandbellValue.martellato => model.HandbellTechnique.martellato,
+  dom.HandbellValue.martellatoLift => model.HandbellTechnique.martellatoLift,
+  dom.HandbellValue.mutedMartellato => model.HandbellTechnique.mutedMartellato,
+  dom.HandbellValue.pluckLift => model.HandbellTechnique.pluckLift,
+  dom.HandbellValue.swing => model.HandbellTechnique.swing,
 };
 
 model.Technical? _technical(String? name) => switch (name) {

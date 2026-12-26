@@ -44,6 +44,40 @@
 - In tablature, a slur of the upper of two voices is bowed away from the
   staff, and a click on a fret number finds its note.
 - A short dashed curve is still seen to be broken.
+- The staves of an instrument that a beam or a slur runs between are engraved
+  with what the other holds in view. A slur keeps clear of such a beam and of
+  the stems that go to it, on the side the file asks for, and the staves are
+  set apart for what is written between them. A slur between two staves is
+  drawn by the staff it begins on and is among that staff's elements, no
+  longer among `SystemLayout.elements`.
+- What a file says of the way one note is played is drawn: a hole, a harmon
+  mute, a handbell, an arrow, a tap, a brass bend, a flip, a smear and a
+  technique without a name, each with its sign or its words. A bend is written
+  as how far it goes (`full`, `½`). A tap and a bend are written over a
+  tablature too. An arrow that points two ways or goes round in a circle is
+  not drawn: the font has no sign for one.
+- A hammer-on and a pull-off are drawn: a curve from the one note to the
+  other, with `H`, `P` or the letter the file writes over it.
+- The syllables that share a note are all printed, run together by an
+  undertie from the music font or by the sign the file writes, and the note
+  is given the room for them.
+- A tremolo is drawn through the stem of its note with as many strokes as it
+  has, and over a note without a stem. It was three strokes over the staff.
+- New `LayoutEngine.measure` and `LayoutEngine.layoutMeasured`: a score is
+  measured once, as a `MeasuredScore`, and laid out to as many widths as
+  wanted. `ScoreController` does so, and a new width or zoom no longer
+  measures the score again.
+- `ScoreController` lets go of the system breaks of a score the first time it
+  draws one part of it alone, not the second, and a layout asked for straight
+  after `execute`, `undo`, `redo` or `replaceScore` is of the score as it is
+  then.
+- New `GlyphElement.leftOfOrigin`, for a glyph the font centres on the point
+  it is drawn from: the box of a mark over a note is where its ink is.
+- A grace note is given its room by the stem it is drawn with, which is that
+  of the note it decorates.
+- Breaking: `SpacingEngine`, `MeasureSpacing`, `SpacingColumn` and
+  `StaffMeasure` are no longer exported. They are how the engine works, and
+  nothing that is exported takes or gives one.
 
 ## 0.2.1
 

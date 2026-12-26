@@ -18,6 +18,21 @@
   one.
 - The orchestral demo beams and stems its piano one staff at a time, and the
   showcase states which side of a measure its barlines are on.
+- A note keeps what is said of the way it is played where that comes with a
+  value: `Note.bends`, `hole`, `arrow`, `handbell`, `harmonMute`, `tap` and
+  `otherTechnical`, with the new types `Bend`, `Hole`, `Arrow`,
+  `HandbellTechnique`, `HarmonMute`, `Tap` and `OtherTechnical`. `Note.copy`
+  keeps them. `Chord.technicals` still names each of them.
+- New spanners `HammerOn` and `PullOff` join the two noteheads they run
+  between, as `Tie` does, and carry what is written over them.
+- A lyric keeps the syllables that share its note apart, in
+  `Lyric.joinedSyllables`. `Lyric.printedText` is what is printed under the
+  note, the syllables with the sign of their elision between them, and
+  `Lyric.syllabicOfLastSyllable` says whether a hyphen follows the note.
+- Breaking: `Ornament.tremolo` is gone. A tremolo is `Chord.tremolo`, which
+  says how many strokes it has and of which kind it is.
+- Breaking: `MetronomeDirection.beatUnit` and `secondBeatUnit` are a
+  `NoteType`, where they were the name MusicXML has for one.
 
 ## 0.2.1
 

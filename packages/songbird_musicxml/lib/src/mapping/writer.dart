@@ -1005,7 +1005,7 @@ class _PartWriter {
     }
     items.addAll(_writeTuplets(chord));
 
-    final technical = _writeTechnical(note, ofChord: chord.technicals);
+    final technical = _writeTechnical(chord, note, isFirstOfChord: true);
     if (technical != null) {
       items.add(dom.NotationsItem(technical: technical));
     }
@@ -1028,12 +1028,7 @@ class _PartWriter {
         dom.NotationsItem(
           ornaments: dom.Ornaments(
             items: [
-              for (final ornament in chord.ornaments)
-                // A tremolo read from a file is in the chord twice over: as
-                // one of its ornaments, and as the strokes it is drawn with.
-                // It is one mark, written once from the strokes.
-                if (tremolo == null || ornament != model.Ornament.tremolo)
-                  _ornamentItem(ornament),
+              for (final ornament in chord.ornaments) _ornamentItem(ornament),
               if (tremolo != null)
                 dom.OrnamentsItem(
                   tremolo: dom.Tremolo(
@@ -1073,7 +1068,7 @@ class _PartWriter {
   /// only what is its own: its tie, how it is fingered, and its place in an
   /// arpeggio, which the format marks on every note the sign reaches.
   dom.Notations? _writeOwnNotations(model.Chord chord, model.Note note) {
-    final technical = _writeTechnical(note);
+    final technical = _writeTechnical(chord, note, isFirstOfChord: false);
     final items = [
       ..._writeTied(chord, note),
       if (technical != null) dom.NotationsItem(technical: technical),
@@ -1183,13 +1178,21 @@ class _PartWriter {
   }
 
   /// How one note is played: the string and fret a tablature staff is written
-  /// from, the fingers, and whether it is a harmonic. On the first note of a
-  /// chord, also what the chord as a whole is told to do, [ofChord]: the bow,
-  /// the tongue, the mute.
+  /// from, the fingers, whether it is a harmonic, how its string is bent, and
+  /// the hammer-ons and pull-offs that end and begin on it. On the first note
+  /// of a chord, also what the chord as a whole is told to do: the bow, the
+  /// tongue, the mute.
   dom.Technical? _writeTechnical(
+    model.Chord chord,
     model.Note note, {
-    List<model.Technical> ofChord = const [],
+    required bool isFirstOfChord,
   }) {
+    final hole = note.hole;
+    final arrow = note.arrow;
+    final handbell = note.handbell;
+    final harmonMute = note.harmonMute;
+    final tap = note.tap;
+    final otherTechnical = note.otherTechnical;
     final items = [
       if (note.harmonic != null)
         dom.TechnicalItem(
@@ -1210,9 +1213,162 @@ class _PartWriter {
         dom.TechnicalItem(string: dom.StringElement(value: note.string!)),
       if (note.fret != null)
         dom.TechnicalItem(fret: dom.Fret(value: note.fret!)),
-      for (final technical in ofChord) ?_technicalItem(technical),
+      ..._writeHammerOnsAndPullOffs(chord, note),
+      for (final bend in note.bends)
+        dom.TechnicalItem(
+          bend: dom.Bend(
+            bendAlter: bend.semitones,
+            preBend: bend.preBend ? dom.Empty() : null,
+            release: bend.release ? dom.Release() : null,
+            withBar: switch (bend.withBar) {
+              final words? => dom.PlacementText(value: words),
+              null => null,
+            },
+            shape: switch (bend.shape) {
+              model.BendShape.angled => dom.BendShape.angled,
+              model.BendShape.curved => dom.BendShape.curved,
+              null => null,
+            },
+          ),
+        ),
+      if (hole != null)
+        dom.TechnicalItem(
+          hole: dom.Hole(
+            holeType: hole.type,
+            holeClosed: dom.HoleClosed(
+              value: switch (hole.openness) {
+                model.Openness.closed => dom.HoleClosedValue.yes,
+                model.Openness.open => dom.HoleClosedValue.no,
+                model.Openness.half => dom.HoleClosedValue.half,
+              },
+              location: switch (hole.closedHalf) {
+                model.ClosedHalf.right => dom.HoleClosedLocation.right,
+                model.ClosedHalf.bottom => dom.HoleClosedLocation.bottom,
+                model.ClosedHalf.left => dom.HoleClosedLocation.left,
+                model.ClosedHalf.top => dom.HoleClosedLocation.top,
+                null => null,
+              },
+            ),
+            holeShape: hole.shape,
+          ),
+        ),
+      if (arrow != null) dom.TechnicalItem(arrow: _arrow(arrow)),
+      if (handbell != null)
+        dom.TechnicalItem(
+          handbell: dom.Handbell(value: _handbellValue(handbell)),
+        ),
+      if (harmonMute != null)
+        dom.TechnicalItem(
+          harmonMute: dom.HarmonMute(
+            harmonClosed: dom.HarmonClosed(
+              value: switch (harmonMute.openness) {
+                model.Openness.closed => dom.HarmonClosedValue.yes,
+                model.Openness.open => dom.HarmonClosedValue.no,
+                model.Openness.half => dom.HarmonClosedValue.half,
+              },
+              location: switch (harmonMute.closedHalf) {
+                model.ClosedHalf.right => dom.HarmonClosedLocation.right,
+                model.ClosedHalf.bottom => dom.HarmonClosedLocation.bottom,
+                model.ClosedHalf.left => dom.HarmonClosedLocation.left,
+                model.ClosedHalf.top => dom.HarmonClosedLocation.top,
+                null => null,
+              },
+            ),
+          ),
+        ),
+      if (tap != null)
+        dom.TechnicalItem(
+          tap: dom.Tap(
+            value: tap.text,
+            hand: switch (tap.hand) {
+              model.Hand.left => dom.TapHand.left,
+              model.Hand.right => dom.TapHand.right,
+              null => null,
+            },
+          ),
+        ),
+      if (otherTechnical != null)
+        dom.TechnicalItem(
+          otherTechnical: dom.OtherPlacementText(
+            value: otherTechnical.text,
+            smufl: otherTechnical.smuflGlyph,
+          ),
+        ),
+      if (isFirstOfChord)
+        for (final technical in chord.technicals)
+          // A tap and a technique without a name are written by the notes
+          // they are on, where a note says what is printed for them. A chord
+          // that only names them, as one built in code may, has them written
+          // here without it.
+          if (!(technical == model.Technical.tap &&
+                  chord.notes.any((note) => note.tap != null)) &&
+              !(technical == model.Technical.otherTechnical &&
+                  chord.notes.any((note) => note.otherTechnical != null)))
+            ?_technicalItem(technical),
     ];
     return items.isEmpty ? null : dom.Technical(items: items);
+  }
+
+  /// The `<hammer-on>` and `<pull-off>` elements of the ones that end and
+  /// that begin on [note].
+  ///
+  /// The endings first, as with slurs: a note in the middle of a run ends
+  /// one and begins the next.
+  List<dom.TechnicalItem> _writeHammerOnsAndPullOffs(
+    model.Chord chord,
+    model.Note note,
+  ) {
+    final items = <dom.TechnicalItem>[];
+    for (final spanner in _endsAt[chord] ?? const <model.Spanner>[]) {
+      if (spanner
+          case model.HammerOn(:final endNoteIndex) ||
+              model.PullOff(:final endNoteIndex)
+          when identical(chord.notes.elementAtOrNull(endNoteIndex), note)) {
+        final element = dom.HammerOnPullOff(
+          value: '',
+          type: dom.StartStop.stop,
+          number: spanner.number,
+        );
+        items.add(
+          spanner is model.PullOff
+              ? dom.TechnicalItem(pullOff: element)
+              : dom.TechnicalItem(hammerOn: element),
+        );
+      }
+    }
+    for (final spanner in _startsAt[chord] ?? const <model.Spanner>[]) {
+      if (spanner
+          case model.HammerOn(
+                :final startNoteIndex,
+                :final text,
+                :final placement,
+              ) ||
+              model.PullOff(
+                :final startNoteIndex,
+                :final text,
+                :final placement,
+              )
+          when identical(chord.notes.elementAtOrNull(startNoteIndex), note)) {
+        final element = dom.HammerOnPullOff(
+          // What is written over it, or nothing where that is left to
+          // whoever draws it.
+          value: text ?? '',
+          type: dom.StartStop.start,
+          number: spanner.number,
+          placement: switch (placement) {
+            model.Placement.above => dom.AboveBelow.above,
+            model.Placement.below => dom.AboveBelow.below,
+            null => null,
+          },
+        );
+        items.add(
+          spanner is model.PullOff
+              ? dom.TechnicalItem(pullOff: element)
+              : dom.TechnicalItem(hammerOn: element),
+        );
+      }
+    }
+    return items;
   }
 
   dom.Lyric _writeLyric(model.Lyric lyric) => dom.Lyric(
@@ -1222,15 +1378,24 @@ class _PartWriter {
         ? dom.AboveBelow.above
         : dom.AboveBelow.below,
     items: [
-      dom.LyricItem(
-        syllabic: switch (lyric.syllabic) {
-          model.Syllabic.single => dom.Syllabic.single,
-          model.Syllabic.begin => dom.Syllabic.begin,
-          model.Syllabic.end => dom.Syllabic.end,
-          model.Syllabic.middle => dom.Syllabic.middle,
-        },
-      ),
+      dom.LyricItem(syllabic: _syllabicValue(lyric.syllabic)),
       dom.LyricItem(text: dom.TextElementData(value: lyric.text)),
+      // The syllables that share the note, each after the sign that joins
+      // it to the one before. That sign is kept by the syllable it follows,
+      // and is written empty where the choice of it is left open.
+      for (final (index, syllable) in lyric.joinedSyllables.indexed) ...[
+        dom.LyricItem(
+          elision: dom.Elision(
+            value:
+                (index == 0
+                    ? lyric.elision
+                    : lyric.joinedSyllables[index - 1].elision) ??
+                '',
+          ),
+        ),
+        dom.LyricItem(syllabic: _syllabicValue(syllable.syllabic)),
+        dom.LyricItem(text: dom.TextElementData(value: syllable.text)),
+      ],
       if (lyric.extend) dom.LyricItem(extend: dom.Extend()),
     ],
   );
@@ -1349,13 +1514,12 @@ class _PartWriter {
           ),
         );
       case final model.MetronomeDirection metronome:
-        final beatUnit = dom.NoteTypeValue.parse(metronome.beatUnit);
-        if (beatUnit == null) return null;
+        final secondBeatUnit = metronome.secondBeatUnit;
         return dom.DirectionTypeItem(
           metronome: dom.Metronome(
             parentheses: metronome.parentheses ? dom.YesNo.yes : null,
             items: [
-              dom.MetronomeItem(beatUnit: beatUnit),
+              dom.MetronomeItem(beatUnit: _noteTypeValue(metronome.beatUnit)),
               for (var i = 0; i < metronome.beatUnitDots; i++)
                 dom.MetronomeItem(beatUnitDot: dom.Empty()),
               if (metronome.perMinute != null)
@@ -1364,12 +1528,8 @@ class _PartWriter {
                     value: _number(metronome.perMinute!),
                   ),
                 ),
-              if (metronome.secondBeatUnit != null &&
-                  dom.NoteTypeValue.parse(metronome.secondBeatUnit) !=
-                      null) ...[
-                dom.MetronomeItem(
-                  beatUnit: dom.NoteTypeValue.parse(metronome.secondBeatUnit),
-                ),
+              if (secondBeatUnit != null) ...[
+                dom.MetronomeItem(beatUnit: _noteTypeValue(secondBeatUnit)),
                 for (var i = 0; i < metronome.secondBeatUnitDots; i++)
                   dom.MetronomeItem(beatUnitDot: dom.Empty()),
               ],
@@ -1587,6 +1747,71 @@ dom.Fermata _fermata(model.Fermata fermata) => dom.Fermata(
 /// not keep, having only that there was one: where a hammer-on begins and
 /// ends, how far a string is bent, which hole is covered. Written without
 /// it, they would say something the source never did.
+dom.Syllabic _syllabicValue(model.Syllabic syllabic) => switch (syllabic) {
+  model.Syllabic.single => dom.Syllabic.single,
+  model.Syllabic.begin => dom.Syllabic.begin,
+  model.Syllabic.end => dom.Syllabic.end,
+  model.Syllabic.middle => dom.Syllabic.middle,
+};
+
+dom.Arrow _arrow(model.Arrow arrow) => dom.Arrow(
+  arrowDirection: switch (arrow.direction) {
+    model.ArrowDirection.left => dom.ArrowDirection.left,
+    model.ArrowDirection.up => dom.ArrowDirection.up,
+    model.ArrowDirection.right => dom.ArrowDirection.right,
+    model.ArrowDirection.down => dom.ArrowDirection.down,
+    model.ArrowDirection.northwest => dom.ArrowDirection.northwest,
+    model.ArrowDirection.northeast => dom.ArrowDirection.northeast,
+    model.ArrowDirection.southeast => dom.ArrowDirection.southeast,
+    model.ArrowDirection.southwest => dom.ArrowDirection.southwest,
+    model.ArrowDirection.leftRight => dom.ArrowDirection.leftRight,
+    model.ArrowDirection.upDown => dom.ArrowDirection.upDown,
+    model.ArrowDirection.northwestSoutheast =>
+      dom.ArrowDirection.northwestSoutheast,
+    model.ArrowDirection.northeastSouthwest =>
+      dom.ArrowDirection.northeastSouthwest,
+    model.ArrowDirection.other => dom.ArrowDirection.other,
+    null => null,
+  },
+  arrowStyle: switch (arrow.style) {
+    model.ArrowStyle.single => dom.ArrowStyle.single,
+    model.ArrowStyle.double => dom.ArrowStyle.doubleValue,
+    model.ArrowStyle.filled => dom.ArrowStyle.filled,
+    model.ArrowStyle.hollow => dom.ArrowStyle.hollow,
+    model.ArrowStyle.paired => dom.ArrowStyle.paired,
+    model.ArrowStyle.combined => dom.ArrowStyle.combined,
+    model.ArrowStyle.other => dom.ArrowStyle.other,
+    null => null,
+  },
+  arrowhead: arrow.headOnly ? dom.Empty() : null,
+  circularArrow: switch (arrow.rotation) {
+    model.ArrowRotation.clockwise => dom.CircularArrow.clockwise,
+    model.ArrowRotation.anticlockwise => dom.CircularArrow.anticlockwise,
+    null => null,
+  },
+  smufl: arrow.smuflGlyph,
+);
+
+dom.HandbellValue _handbellValue(
+  model.HandbellTechnique technique,
+) => switch (technique) {
+  model.HandbellTechnique.belltree => dom.HandbellValue.belltree,
+  model.HandbellTechnique.damp => dom.HandbellValue.damp,
+  model.HandbellTechnique.echo => dom.HandbellValue.echo,
+  model.HandbellTechnique.gyro => dom.HandbellValue.gyro,
+  model.HandbellTechnique.handMartellato => dom.HandbellValue.handMartellato,
+  model.HandbellTechnique.malletLift => dom.HandbellValue.malletLift,
+  model.HandbellTechnique.malletTable => dom.HandbellValue.malletTable,
+  model.HandbellTechnique.martellato => dom.HandbellValue.martellato,
+  model.HandbellTechnique.martellatoLift => dom.HandbellValue.martellatoLift,
+  model.HandbellTechnique.mutedMartellato => dom.HandbellValue.mutedMartellato,
+  model.HandbellTechnique.pluckLift => dom.HandbellValue.pluckLift,
+  model.HandbellTechnique.swing => dom.HandbellValue.swing,
+};
+
+/// The element for what is said of a chord as a whole, or null for what is
+/// written elsewhere: by the note it is on, with the finger, the string or
+/// the value that comes with it, or as the two ends of a hammer-on.
 dom.TechnicalItem? _technicalItem(model.Technical technical) =>
     switch (technical) {
       model.Technical.harmonic ||
@@ -1726,7 +1951,6 @@ dom.OrnamentsItem _ornamentItem(model.Ornament ornament) => switch (ornament) {
   model.Ornament.schleifer => dom.OrnamentsItem(
     schleifer: dom.EmptyPlacement(),
   ),
-  model.Ornament.tremolo => dom.OrnamentsItem(tremolo: dom.Tremolo(value: 3)),
   model.Ornament.haydn => dom.OrnamentsItem(haydn: dom.EmptyTrillSound()),
   model.Ornament.otherOrnament => dom.OrnamentsItem(
     otherOrnament: dom.OtherPlacementText(value: ''),

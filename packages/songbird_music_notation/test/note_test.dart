@@ -986,4 +986,211 @@ ${noteXml('G4', type: 'half', duration: 8)}
       expect(dot.bounds.center.dy, lessThan(placed.bounds.bottom));
     });
   });
+
+  group('what a file says of the way one note is played', () {
+    StaffLayout staffWith(String technical) => staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E5', type: 'whole', duration: 16, notations: '<technical>$technical</technical>')}
+</measure>
+''');
+
+    List<String> wordsOf(StaffLayout staff) => [
+      for (final element in staff.elements.whereType<TextElement>())
+        if (element.role == ElementRole.technique) element.text,
+    ];
+
+    test('is drawn with the sign the font has for it', () {
+      // Each was read as far as its name, and nothing was drawn for it.
+      const signs = {
+        '<hole><hole-closed>yes</hole-closed></hole>':
+            SmuflGlyphs.windClosedHole,
+        '<hole><hole-closed>no</hole-closed></hole>': SmuflGlyphs.windOpenHole,
+        '<hole><hole-closed location="bottom">half</hole-closed></hole>':
+            SmuflGlyphs.windHalfClosedHole2,
+        '<harmon-mute><harmon-closed>yes</harmon-closed></harmon-mute>':
+            SmuflGlyphs.brassHarmonMuteClosed,
+        // ignore: missing_whitespace_between_adjacent_strings
+        '<harmon-mute><harmon-closed location="right">half</harmon-closed>'
+                '</harmon-mute>':
+            SmuflGlyphs.brassHarmonMuteStemHalfRight,
+        '<handbell>martellato</handbell>': SmuflGlyphs.handbellsMartellato,
+        '<handbell>mallet table</handbell>':
+            SmuflGlyphs.handbellsMalletBellOnTable,
+        '<arrow><arrow-direction>up</arrow-direction></arrow>':
+            SmuflGlyphs.arrowBlackUp,
+        '<arrow><arrow-direction>northwest</arrow-direction>'
+                '<arrow-style>hollow</arrow-style></arrow>':
+            SmuflGlyphs.arrowWhiteUpLeft,
+        '<tap hand="left"/>': SmuflGlyphs.guitarLeftHandTapping,
+        '<brass-bend/>': SmuflGlyphs.brassBend,
+        '<flip/>': SmuflGlyphs.brassFlip,
+        '<smear/>': SmuflGlyphs.brassSmear,
+        '<other-technical smufl="guitarShake"/>': SmuflGlyphs.guitarShake,
+      };
+      for (final MapEntry(key: technical, value: glyph) in signs.entries) {
+        final staff = staffWith(technical);
+        final head = glyphsOf(staff, ElementRole.notehead).single;
+        final drawn = glyphsOf(staff, ElementRole.technique);
+        expect(drawn.map((sign) => sign.glyph), [glyph], reason: technical);
+        // Over its note, and clear of it.
+        final sign = drawn.single.bounds;
+        expect(
+          sign.center.dx,
+          closeTo(head.bounds.center.dx, 0.5),
+          reason: technical,
+        );
+        expect(sign.bottom, lessThan(head.bounds.top), reason: technical);
+        expect(wordsOf(staff), isEmpty, reason: technical);
+      }
+    });
+
+    test('is written in the words the file gives, or those it is known by', () {
+      const words = {
+        '<tap>+</tap>': ['+'],
+        '<tap/>': ['T'],
+        '<other-technical>sul pont.</other-technical>': ['sul pont.'],
+        // A bend is counted in whole tones.
+        '<bend><bend-alter>2</bend-alter></bend>': ['full'],
+        '<bend><bend-alter>1</bend-alter></bend>': ['½'],
+        '<bend><bend-alter>3</bend-alter></bend>': ['1½'],
+        '<bend><bend-alter>4</bend-alter></bend>': ['2'],
+        '<bend><bend-alter>2</bend-alter><pre-bend/></bend>': ['pre full'],
+        '<bend><bend-alter>2</bend-alter></bend>'
+            '<bend><bend-alter>-2</bend-alter><release/></bend>': [
+          'full',
+          'release',
+        ],
+      };
+      for (final MapEntry(key: technical, value: expected) in words.entries) {
+        final staff = staffWith(technical);
+        expect(wordsOf(staff), expected, reason: technical);
+        expect(
+          glyphsOf(staff, ElementRole.technique),
+          isEmpty,
+          reason: technical,
+        );
+      }
+    });
+
+    test('has a bend made with the bar drawn with the sign of it', () {
+      final staff = staffWith(
+        '<bend><bend-alter>-1</bend-alter><with-bar>dip</with-bar></bend>',
+      );
+      expect(
+        glyphsOf(staff, ElementRole.technique).map((sign) => sign.glyph),
+        [SmuflGlyphs.guitarVibratoBarDip],
+      );
+      expect(wordsOf(staff), ['½']);
+    });
+
+    test('is not drawn for an arrow the font has no sign for', () {
+      // One that points both ways: the font has the eight that point one.
+      final staff = staffWith(
+        '<arrow><arrow-direction>left right</arrow-direction></arrow>',
+      );
+      expect(glyphsOf(staff, ElementRole.technique), isEmpty);
+      expect(wordsOf(staff), isEmpty);
+    });
+  });
+
+  group('a hammer-on and a pull-off', () {
+    /// Two quarters, the first a third under the second for a hammer-on and
+    /// the other way about for a pull-off, joined by [element].
+    StaffLayout staffJoinedBy(String element, {String letter = ''}) {
+      final pitches = element == 'hammer-on' ? ['E5', 'G5'] : ['G5', 'E5'];
+      return staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml(pitches.first, notations: '<technical><$element type="start" number="1">$letter</$element></technical>')}
+  ${noteXml(pitches.last, notations: '<technical><$element type="stop" number="1"/></technical>')}
+  ${noteXml('E5', type: 'half', duration: 8)}
+</measure>
+''');
+    }
+
+    for (final (element, letter) in const [
+      ('hammer-on', 'H'),
+      ('pull-off', 'P'),
+    ]) {
+      test('a $element is a curve from the one note to the other '
+          'with its letter over it', () {
+        // It was read as a name on each of the two notes, and not drawn.
+        final staff = staffJoinedBy(element);
+        final heads = glyphsOf(staff, ElementRole.notehead);
+        final curve = staff.elements.whereType<CurveElement>().single;
+        expect(curve.role, ElementRole.technique);
+        expect(curve.start.dx, closeTo(heads[0].bounds.right, 0.5));
+        expect(curve.end.dx, closeTo(heads[1].bounds.left, 0.5));
+        // Over the heads: the stems of notes this high go down.
+        expect(curve.start.dy, lessThan(heads[0].bounds.top));
+        expect(curve.end.dy, lessThan(heads[1].bounds.top));
+
+        final written = staff.elements.whereType<TextElement>().singleWhere(
+          (text) => text.role == ElementRole.technique,
+        );
+        expect(written.text, letter);
+        expect(
+          written.bounds.center.dx,
+          inExclusiveRange(heads[0].bounds.right, heads[1].bounds.left),
+        );
+        expect(written.bounds.bottom, lessThanOrEqualTo(curve.bounds.top));
+      });
+    }
+
+    test('are given the letter the file writes for them', () {
+      final staff = staffJoinedBy('hammer-on', letter: 'h.o.');
+      expect(
+        staff.elements
+            .whereType<TextElement>()
+            .where((text) => text.role == ElementRole.technique)
+            .map((text) => text.text),
+        ['h.o.'],
+      );
+    });
+  });
+
+  group('a tremolo', () {
+    StaffLayout staffWith({required String type, required int strokes}) =>
+        staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E5', type: type, duration: type == 'whole' ? 16 : 4, notations: '<ornaments><tremolo type="single">$strokes</tremolo></ornaments>')}
+  ${type == 'whole' ? '' : noteXml('E5', type: 'half', duration: 8, dots: 1)}
+</measure>
+''');
+
+    test('is drawn through the stem of its note, '
+        'with as many strokes as it has', () {
+      // Whatever it had, it was drawn as three strokes over the staff,
+      // where a trill goes.
+      const glyphs = {
+        1: SmuflGlyphs.tremolo1,
+        2: SmuflGlyphs.tremolo2,
+        3: SmuflGlyphs.tremolo3,
+      };
+      for (final MapEntry(key: strokes, value: glyph) in glyphs.entries) {
+        final staff = staffWith(type: 'quarter', strokes: strokes);
+        final drawn = glyphsOf(staff, ElementRole.ornament).single;
+        expect(drawn.glyph, glyph);
+
+        final stem = staff.elements.whereType<LineElement>().firstWhere(
+          (line) => line.role == ElementRole.stem,
+        );
+        expect(drawn.bounds.center.dx, closeTo(stem.from.dx, 0.1));
+        final ends = [stem.from.dy, stem.to.dy]..sort();
+        expect(drawn.bounds.top, greaterThan(ends.first));
+        expect(drawn.bounds.bottom, lessThan(ends.last));
+        // Clear of the notehead the stem hangs from.
+        final head = glyphsOf(staff, ElementRole.notehead).first;
+        expect(drawn.bounds.overlaps(head.bounds), isFalse);
+      }
+    });
+
+    test('is drawn over a note that has no stem', () {
+      final staff = staffWith(type: 'whole', strokes: 3);
+      final drawn = glyphsOf(staff, ElementRole.ornament).single;
+      final head = glyphsOf(staff, ElementRole.notehead).single;
+      expect(drawn.glyph, SmuflGlyphs.tremolo3);
+      expect(drawn.bounds.center.dx, closeTo(head.bounds.center.dx, 0.1));
+      expect(drawn.bounds.bottom, lessThan(head.bounds.top));
+    });
+  });
 }

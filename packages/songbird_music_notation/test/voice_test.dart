@@ -745,6 +745,146 @@ ${staccatoInLeftHand * 4}
       }
     });
 
+    /// Every beam and stem the system drew between the staves, as boxes in
+    /// the y of the system. A beam is flat here, so its box is its ink.
+    List<Rect> inkBetweenStaves(SystemLayout system) => [
+      for (final element in system.elements)
+        if (element.role == ElementRole.beam ||
+            element.role == ElementRole.stem)
+          element.bounds,
+    ];
+
+    test('is slurred clear of that beam', () {
+      // The slur was drawn from the one note to the other without a look at
+      // what stands between: out of the stem of the first, and through the
+      // beam.
+      final piano = pianoWith(staves: [2, 2, 1, 1], voices: [5, 5, 5, 5]);
+      final sixteenths = piano.measures.single.events.whereType<Chord>();
+      piano.spanners.add(
+        Slur(start: sixteenths.first, end: sixteenths.elementAt(3)),
+      );
+      final system = engrave(piano);
+      final ink = inkBetweenStaves(system);
+      expect(ink, hasLength(6));
+
+      final curves = [
+        for (final element in system.elements)
+          if (element case CurveElement(role: ElementRole.slur))
+            (curve: element, below: 0.0),
+        for (final staff in system.staves)
+          for (final element in staff.elements)
+            if (element case CurveElement(role: ElementRole.slur))
+              (curve: element, below: staff.pageTop - system.top),
+      ];
+      expect(curves, hasLength(1));
+      final (:curve, :below) = curves.single;
+      for (var i = 0; i <= 40; i++) {
+        final point = curve.pointAt(i / 40).translate(0, below);
+        for (final box in ink) {
+          expect(
+            box.inflate(0.1).contains(point),
+            isFalse,
+            reason: 'the slur runs through $box at $point',
+          );
+        }
+      }
+    });
+
+    /// The same four sixteenths, with a slur the file wants over the two
+    /// notes of the left hand: on the side of their stems, which go up to
+    /// the beam between the staves.
+    Part pianoSlurredOverTheLeftHand() {
+      final piano = pianoWith(staves: [2, 2, 1, 1], voices: [5, 5, 5, 5]);
+      final sixteenths = piano.measures.single.events.whereType<Chord>();
+      piano.spanners.add(
+        Slur(
+          start: sixteenths.first,
+          end: sixteenths.elementAt(1),
+          placement: Placement.above,
+        ),
+      );
+      return piano;
+    }
+
+    test('has a slur of one hand written past the stems that go to that '
+        'beam', () {
+      // A staff draws its slurs before the system has drawn those stems,
+      // and took the notes for notes without any: the slur lay on the
+      // noteheads, through the stems.
+      final system = engrave(pianoSlurredOverTheLeftHand());
+      final ink = inkBetweenStaves(system);
+      expect(ink, hasLength(6));
+
+      final lower = system.staves.last;
+      final curve = lower.elements.whereType<CurveElement>().singleWhere(
+        (element) => element.role == ElementRole.slur,
+      );
+      for (var i = 0; i <= 40; i++) {
+        final point = curve
+            .pointAt(i / 40)
+            .translate(0, lower.pageTop - system.top);
+        for (final box in ink) {
+          expect(
+            box.inflate(0.1).contains(point),
+            isFalse,
+            reason: 'the slur runs through $box at $point',
+          );
+        }
+      }
+    });
+
+    test('still has its stems run from note to beam '
+        'when room is made between the staves for what is written there', () {
+      // The slur over the beam is in the room between the staves, which is
+      // made larger for it, and the beam is worked out for where the staves
+      // end up.
+      final plain = engrave(
+        pianoWith(staves: [2, 2, 1, 1], voices: [5, 5, 5, 5]),
+      );
+      final system = engrave(pianoSlurredOverTheLeftHand());
+      double roomBetweenStaves(SystemLayout system) =>
+          system.staves.last.pageTop - system.staves.first.pageBottom;
+      expect(
+        roomBetweenStaves(system),
+        greaterThan(roomBetweenStaves(plain) + 0.5),
+      );
+
+      final stack = system.elements
+          .whereType<BeamElement>()
+          .map((beam) => beam.bounds)
+          .reduce((a, b) => a.expandToInclude(b));
+      final stems = system.elements.whereType<LineElement>().where(
+        (element) => element.role == ElementRole.stem,
+      );
+      expect(stems, hasLength(4));
+      for (final stem in stems) {
+        final staff = system.staves.firstWhere(
+          (staff) => staff.elements.any(
+            (element) =>
+                element.role == ElementRole.notehead &&
+                identical(element.owner, stem.owner),
+          ),
+        );
+        final head = staff.elements
+            .firstWhere(
+              (element) =>
+                  element.role == ElementRole.notehead &&
+                  identical(element.owner, stem.owner),
+            )
+            .bounds
+            .translate(0, staff.pageTop - system.top);
+        final ends = [stem.from.dy, stem.to.dy]..sort();
+        final isOfTheLeftHand = staff.staffNumber == 2;
+        if (isOfTheLeftHand) {
+          expect(ends.first, closeTo(stack.top, 0.01));
+          expect(ends.last, closeTo(head.center.dy, 0.6));
+        } else {
+          expect(ends.first, closeTo(head.center.dy, 0.6));
+          expect(ends.last, closeTo(stack.bottom, 0.01));
+        }
+      }
+    });
+
     test('is not read into a file that counts the voices of each hand '
         'from one', () {
       // "Voice 1" is then two lines that sound together, one on each staff,

@@ -375,7 +375,7 @@ void main() {
     var score = before;
     for (var save = 0; save < 3; save++) {
       final chord = chordsOf(score).single;
-      expect(chord.ornaments, [model.Ornament.tremolo], reason: 'save $save');
+      expect(chord.ornaments, isEmpty, reason: 'save $save');
       expect(chord.tremolo!.marks, 2);
       expect(chord.tremolo!.kind, model.TremoloKind.single);
       score = reopen(score).score;
@@ -552,6 +552,282 @@ void main() {
           model.Technical.snapPizzicato,
         ]),
       );
+    }
+  });
+
+  group('a way of playing a note that is written with a value', () {
+    // Each is said of the half note it is written on, and nothing of it was
+    // kept but its name: that there was a bend, not how far.
+    model.Score scoreWith(String first, [String second = '']) => read(
+      '<measure number="1">${attributes()}'
+      '${note('C', 5, 24, 'half', notations: '<technical>$first</technical>')}'
+      '${note('D', 5, 24, 'half', notations: second.isEmpty ? '' : '<technical>$second</technical>')}'
+      '</measure>',
+    ).score;
+
+    /// What [check] is told of [before], it is told again of the score that
+    /// comes back from a save.
+    void beforeAndAfterASave(
+      model.Score before,
+      void Function(List<model.Chord> chords) check,
+    ) {
+      check(chordsOf(before));
+      check(chordsOf(reopen(before).score));
+    }
+
+    test('a string keeps how far it is bent and let back', () {
+      final before = scoreWith(
+        '''
+<bend shape="curved"><bend-alter>2</bend-alter></bend>
+<bend><bend-alter>-2</bend-alter><release/></bend>''',
+        '<bend><bend-alter>0.5</bend-alter><pre-bend/>'
+            '<with-bar>scoop</with-bar></bend>',
+      );
+      beforeAndAfterASave(before, (chords) {
+        final [bend, release] = chords.first.notes.single.bends;
+        expect(bend.semitones, 2);
+        expect(bend.release, isFalse);
+        expect(bend.shape, model.BendShape.curved);
+        expect(release.semitones, -2);
+        expect(release.release, isTrue);
+        expect(release.shape, isNull);
+
+        final withBar = chords.last.notes.single.bends.single;
+        expect(withBar.semitones, 0.5);
+        expect(withBar.preBend, isTrue);
+        expect(withBar.withBar, 'scoop');
+        expect(bend.withBar, isNull);
+
+        // The chord goes on naming what its note does, as it did before
+        // there was anything more to know of it.
+        expect(chords.first.technicals, contains(model.Technical.bend));
+      });
+    });
+
+    test('a bend with the bar keeps that it is, without a word for it', () {
+      final before = scoreWith(
+        '<bend><bend-alter>-1</bend-alter><with-bar/></bend>',
+      );
+      beforeAndAfterASave(before, (chords) {
+        expect(chords.first.notes.single.bends.single.withBar, '');
+      });
+    });
+
+    test('a hole keeps how far it is covered, and which hole it is', () {
+      final before = scoreWith(
+        '''
+<hole><hole-type>thumb</hole-type>
+  <hole-closed location="bottom">half</hole-closed>
+  <hole-shape>square</hole-shape></hole>''',
+        '<hole><hole-closed>yes</hole-closed></hole>',
+      );
+      beforeAndAfterASave(before, (chords) {
+        final half = chords.first.notes.single.hole!;
+        expect(half.openness, model.Openness.half);
+        expect(half.closedHalf, model.ClosedHalf.bottom);
+        expect(half.type, 'thumb');
+        expect(half.shape, 'square');
+
+        final closed = chords.last.notes.single.hole!;
+        expect(closed.openness, model.Openness.closed);
+        expect(closed.closedHalf, isNull);
+        expect(closed.type, isNull);
+        expect(closed.shape, isNull);
+      });
+    });
+
+    test('an arrow keeps the way it points and how it is drawn', () {
+      final before = scoreWith(
+        '''
+<arrow smufl="arrowBlackUp">
+  <arrow-direction>left right</arrow-direction>
+  <arrow-style>hollow</arrow-style><arrowhead/></arrow>''',
+        '<arrow><circular-arrow>anticlockwise</circular-arrow></arrow>',
+      );
+      beforeAndAfterASave(before, (chords) {
+        final straight = chords.first.notes.single.arrow!;
+        expect(straight.direction, model.ArrowDirection.leftRight);
+        expect(straight.style, model.ArrowStyle.hollow);
+        expect(straight.headOnly, isTrue);
+        expect(straight.rotation, isNull);
+        expect(straight.smuflGlyph, 'arrowBlackUp');
+
+        final circular = chords.last.notes.single.arrow!;
+        expect(circular.rotation, model.ArrowRotation.anticlockwise);
+        expect(circular.direction, isNull);
+        expect(circular.headOnly, isFalse);
+      });
+    });
+
+    test('a handbell keeps how it is rung', () {
+      final before = scoreWith(
+        '<handbell>martellato lift</handbell>',
+        '<handbell>swing</handbell>',
+      );
+      beforeAndAfterASave(before, (chords) {
+        expect(
+          chords.first.notes.single.handbell,
+          model.HandbellTechnique.martellatoLift,
+        );
+        expect(
+          chords.last.notes.single.handbell,
+          model.HandbellTechnique.swing,
+        );
+      });
+    });
+
+    test('a harmon mute keeps how far its stem is covered', () {
+      final before = scoreWith(
+        '''
+<harmon-mute>
+  <harmon-closed location="left">half</harmon-closed></harmon-mute>''',
+        '<harmon-mute><harmon-closed>no</harmon-closed></harmon-mute>',
+      );
+      beforeAndAfterASave(before, (chords) {
+        final half = chords.first.notes.single.harmonMute!;
+        expect(half.openness, model.Openness.half);
+        expect(half.closedHalf, model.ClosedHalf.left);
+        final open = chords.last.notes.single.harmonMute!;
+        expect(open.openness, model.Openness.open);
+        expect(open.closedHalf, isNull);
+      });
+    });
+
+    test('a tap keeps its sign and the hand it is for', () {
+      final before = scoreWith('<tap hand="right">T</tap>', '<tap/>');
+      beforeAndAfterASave(before, (chords) {
+        final signed = chords.first.notes.single.tap!;
+        expect(signed.text, 'T');
+        expect(signed.hand, model.Hand.right);
+        final plain = chords.last.notes.single.tap!;
+        expect(plain.text, isEmpty);
+        expect(plain.hand, isNull);
+        expect(chords.last.technicals, [model.Technical.tap]);
+      });
+    });
+
+    test('one the format has no name for keeps what is printed for it', () {
+      final before = scoreWith(
+        '<other-technical>vib.</other-technical>',
+        '<other-technical smufl="guitarShake"/>',
+      );
+      beforeAndAfterASave(before, (chords) {
+        final words = chords.first.notes.single.otherTechnical!;
+        expect(words.text, 'vib.');
+        expect(words.smuflGlyph, isNull);
+        final sign = chords.last.notes.single.otherTechnical!;
+        expect(sign.text, isEmpty);
+        expect(sign.smuflGlyph, 'guitarShake');
+      });
+    });
+
+    test('it stays with the note of a chord it was written on', () {
+      // The tap is on the E, the second note the file writes of the chord.
+      final before = read(
+        '<measure number="1">${attributes()}'
+        '${note('C', 5, 48, 'whole')}'
+        '${note('E', 5, 48, 'whole', chord: true, notations: '<technical><tap>+</tap></technical>')}'
+        '</measure>',
+      ).score;
+      beforeAndAfterASave(before, (chords) {
+        final [c, e] = chords.single.sortedNotes;
+        expect(c.tap, isNull);
+        expect(e.tap!.text, '+');
+        expect(chords.single.technicals, [model.Technical.tap]);
+      });
+    });
+  });
+
+  group('a hammer-on and a pull-off', () {
+    // E up to F sharp and back down, on the one string: the F sharp ends the
+    // hammer-on and begins the pull-off.
+    String onString(String technical) =>
+        '<technical>$technical<string>1</string></technical>';
+    final source =
+        '<measure number="1">${attributes()}'
+        '${note('E', 5, 12, 'quarter', notations: onString('<hammer-on type="start" number="1" placement="above">H</hammer-on>'))}'
+        '${note('F', 5, 12, 'quarter', notations: onString('<hammer-on type="stop" number="1"/><pull-off type="start" number="1">P</pull-off>'))}'
+        '${note('E', 5, 12, 'quarter', notations: onString('<pull-off type="stop" number="1"/>'))}'
+        '${note('D', 5, 12, 'quarter', notations: onString('<hammer-on type="start" number="2"/>'))}'
+        '</measure>'
+        '<measure number="2">'
+        '${note('E', 5, 48, 'whole', notations: onString('<hammer-on type="stop" number="2"/>'))}'
+        '</measure>';
+
+    /// Each of them in [score] as the notes it runs between and what is
+    /// written over it.
+    List<String> joinsOf(model.Score score) => [
+      for (final spanner in score.parts.single.spanners)
+        if (spanner
+            case model.HammerOn(
+                  :final startNoteIndex,
+                  :final endNoteIndex,
+                  :final text,
+                  :final placement,
+                ) ||
+                model.PullOff(
+                  :final startNoteIndex,
+                  :final endNoteIndex,
+                  :final text,
+                  :final placement,
+                ))
+          [
+            spanner.runtimeType,
+            (spanner.start as model.Chord).notes[startNoteIndex].pitch,
+            'to',
+            (spanner.end as model.Chord).notes[endNoteIndex].pitch,
+            spanner.number,
+            text,
+            placement?.name,
+          ].join(' '),
+    ];
+
+    test('join the notes they run between', () {
+      final result = read(source);
+      expect(result.warnings, isEmpty);
+      expect(joinsOf(result.score), [
+        'HammerOn E5 to F5 1 H above',
+        'PullOff F5 to E5 1 P null',
+        // Over a barline, and with the letter left to whoever draws it.
+        'HammerOn D5 to E5 2 null null',
+      ]);
+    });
+
+    test('are still there after a save', () {
+      final before = read(source).score;
+      final after = reopen(before);
+      expect(after.warnings, isEmpty);
+      expect(joinsOf(after.score), joinsOf(before));
+    });
+  });
+
+  test('syllables that share a note are still apart after a save', () {
+    // "glo-ria in": the last syllable of one word and the whole of the next
+    // are sung to the one note, with the sign that says so between them.
+    final before = read('''
+<measure number="1">${attributes()}
+  <note><pitch><step>C</step><octave>5</octave></pitch>
+    <duration>48</duration><voice>1</voice><type>whole</type>
+    <lyric number="1"><syllabic>end</syllabic><text>ria</text>
+      <elision>_</elision><syllabic>begin</syllabic><text>in</text>
+      <elision/><text>ex</text><extend/></lyric>
+  </note>
+</measure>''').score;
+    for (final score in [before, reopen(before).score]) {
+      final lyric = chordsOf(score).single.lyrics.single;
+      expect(lyric.text, 'ria');
+      expect(lyric.syllabic, model.Syllabic.end);
+      expect(lyric.elision, '_');
+      final [second, third] = lyric.joinedSyllables;
+      expect(second.text, 'in');
+      expect(second.syllabic, model.Syllabic.begin);
+      // No sign is named for this one, and none is made up for the file.
+      expect(second.elision, isEmpty);
+      expect(third.text, 'ex');
+      expect(third.syllabic, model.Syllabic.single);
+      expect(third.elision, isNull);
+      expect(lyric.printedText, 'ria_in\u203Fex');
+      expect(lyric.extend, isTrue);
     }
   });
 
@@ -820,7 +1096,7 @@ A. Composer</credit-words>
       );
       final metronome = types.whereType<model.MetronomeDirection>().single;
       expect(metronome.beatUnitDots, 1);
-      expect(metronome.secondBeatUnit, 'half');
+      expect(metronome.secondBeatUnit, model.NoteType.half);
       expect(metronome.secondBeatUnitDots, 2);
       final pedal = types.whereType<model.PedalDirection>().single;
       expect(pedal.line, isTrue);

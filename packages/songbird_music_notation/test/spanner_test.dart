@@ -161,43 +161,43 @@ void main() {
     final system = built.systems.single;
     expect(system.staves, hasLength(2));
 
-    for (final staff in system.staves) {
-      expect(
-        staff.elements.where((element) => element.role == ElementRole.slur),
-        isEmpty,
-        reason: 'staff ${staff.staffNumber} drew half of a slur',
-      );
-    }
-
-    final curve = system.elements.whereType<CurveElement>().singleWhere(
-      (element) => element.role == ElementRole.slur,
+    // By the staff it begins on, which is told where the other ended up.
+    expect(
+      system.elements.where((element) => element.role == ElementRole.slur),
+      isEmpty,
     );
+    StaffLayout staffNumbered(int number) =>
+        system.staves.firstWhere((staff) => staff.staffNumber == number);
+    expect(
+      staffNumbered(1).elements.where(
+        (element) => element.role == ElementRole.slur,
+      ),
+      isEmpty,
+      reason: 'the staff the slur ends on drew it as well',
+    );
+    final curve = staffNumbered(2).elements
+        .whereType<CurveElement>()
+        .singleWhere((element) => element.role == ElementRole.slur);
 
-    // It joins the two notes rather than running to the page edge: each end is
-    // over the notehead it belongs to, on that notehead's own staff.
-    Rect headOn(int number, Chord chord) => system.staves
-        .firstWhere((staff) => staff.staffNumber == number)
-        .elements
+    // It joins the two notes rather than running to the page edge: each end
+    // is at the notehead it belongs to, on that notehead's own staff. Both
+    // are measured from the lines of the lower staff, as the curve is.
+    Rect headOn(int number, Chord chord) => staffNumbered(number).elements
         .firstWhere(
           (element) =>
               element.role == ElementRole.notehead &&
               identical(element.owner, chord),
         )
         .bounds
-        .translate(
-          0,
-          system.staves
-                  .firstWhere((staff) => staff.staffNumber == number)
-                  .pageTop -
-              system.top,
-        );
+        .translate(0, staffNumbered(number).pageTop - staffNumbered(2).pageTop);
 
     final low = headOn(2, bass);
     final high = headOn(1, treble);
     expect(curve.start.dx, closeTo(low.center.dx, 0.6));
     expect(curve.end.dx, closeTo(high.center.dx, 0.6));
-    expect(curve.start.dy, lessThan(low.top));
-    expect(curve.end.dy, greaterThan(high.bottom));
+    // Under both, the side their stems leave free.
+    expect(curve.start.dy, inExclusiveRange(low.bottom, low.bottom + 2.5));
+    expect(curve.end.dy, inExclusiveRange(high.bottom, high.bottom + 2.5));
   });
 
   test('a curve is bowed to the side the file asked for', () {

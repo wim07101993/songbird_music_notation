@@ -22,6 +22,18 @@ Reading:
   note is written.
 - Playback written under a held note, a `<sound>` with an `<offset>`, is heard
   where it was written.
+- A bend, a hole, an arrow, a handbell, a harmon mute, a tap and a technique
+  the format has no name for are read with what the file says of them, onto
+  the note they are written on. Only their names were kept.
+- A hammer-on and a pull-off are read as joining two notes, the ones on the
+  same string where several are written at once. One that has only one of
+  its ends is reported.
+- The syllables that share a note are read apart. `Lyric.text` is then the
+  first of them, where it used to be all of them run together without the
+  sign between them, and `Lyric.syllabic` is that of the first, where it
+  used to be that of the last.
+- A tremolo is read as `Chord.tremolo` only. It was also put among the
+  ornaments of its chord, and so was in the chord twice.
 
 Writing:
 
@@ -39,8 +51,13 @@ Writing:
   without a `<direction-type>` in the file, which no reader accepts. What is
   left of it is written as a `<sound>`.
 - A barline is written on the side of the measure it is kept on.
-- How a chord is to be played is written (`Chord.technicals`), except for the
-  seven kinds that need a value the model does not keep.
+- How a chord is to be played is written (`Chord.technicals`), and so is
+  what a note says of it: how far its string is bent, the hole that is
+  covered, the arrow, the handbell, the harmon mute, the tap and its hand,
+  and the words or the sign of a technique without a name.
+- Hammer-ons and pull-offs are written, on the two notes they join.
+- Syllables that share a note are written with the elision between them. A
+  lyric with an elision used to be written as one syllable.
 - The header of a score is written: credits, page and system margins, staff
   distance and fonts.
 - Also kept now: the instrument of a note, a key without a mode, the wings of

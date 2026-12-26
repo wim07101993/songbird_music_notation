@@ -410,7 +410,7 @@ void main() {
                         'octave ${shift.type.name} ${shift.size}',
                       final model.WordsDirection words => 'words ${words.text}',
                       final model.MetronomeDirection tempo =>
-                        'tempo ${tempo.beatUnit} ${tempo.beatUnitDots} '
+                        'tempo ${tempo.beatUnit.name} ${tempo.beatUnitDots} '
                             '${tempo.perMinute}',
                       _ => '${type.runtimeType}',
                     },

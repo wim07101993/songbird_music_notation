@@ -42,7 +42,11 @@ Score buildShowcaseScore() {
       position: Fraction.zero,
       placement: Placement.above,
       types: const [
-        MetronomeDirection(beatUnit: 'quarter', beatUnitDots: 1, perMinute: 58),
+        MetronomeDirection(
+          beatUnit: NoteType.quarter,
+          beatUnitDots: 1,
+          perMinute: 58,
+        ),
       ],
     ),
   );
@@ -136,7 +140,7 @@ void _buildVoice(Part part) {
         position: Fraction.zero,
         placement: Placement.above,
         types: const [
-          MetronomeDirection(beatUnit: 'quarter', perMinute: 88),
+          MetronomeDirection(beatUnit: NoteType.quarter, perMinute: 88),
           WordsDirection('Andante', fontStyle: 'italic'),
         ],
       ),

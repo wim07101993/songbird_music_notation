@@ -317,7 +317,7 @@ abstract final class NotationGlyphs {
 
   /// The sign for a way of playing a chord, or null for one that has no sign
   /// of its own: those written at each note (a finger, a string, a fret, a
-  /// harmonic) and those that are a line or a word a file has to supply.
+  /// harmonic, a hole, an arrow) and those that are a line between two notes.
   static SmuflGlyph? technical(Technical technical) => switch (technical) {
     Technical.upBow => SmuflGlyphs.stringsUpBow,
     Technical.downBow => SmuflGlyphs.stringsDownBow,
@@ -333,6 +333,9 @@ abstract final class NotationGlyphs {
     Technical.halfMuted => SmuflGlyphs.brassMuteHalfClosed,
     Technical.heel => SmuflGlyphs.keyboardPedalHeel1,
     Technical.toe => SmuflGlyphs.keyboardPedalToe1,
+    Technical.brassBend => SmuflGlyphs.brassBend,
+    Technical.flip => SmuflGlyphs.brassFlip,
+    Technical.smear => SmuflGlyphs.brassSmear,
     Technical.harmonic ||
     Technical.fingering ||
     Technical.pluck ||
@@ -345,11 +348,104 @@ abstract final class NotationGlyphs {
     Technical.hole ||
     Technical.arrow ||
     Technical.handbell ||
-    Technical.brassBend ||
-    Technical.flip ||
-    Technical.smear ||
     Technical.harmonMute ||
     Technical.otherTechnical => null,
+  };
+
+  /// The strokes of a tremolo, as many as it has: the font cuts one to five.
+  static SmuflGlyph tremolo(Tremolo tremolo) => switch (tremolo.marks) {
+    <= 1 => SmuflGlyphs.tremolo1,
+    2 => SmuflGlyphs.tremolo2,
+    3 => SmuflGlyphs.tremolo3,
+    4 => SmuflGlyphs.tremolo4,
+    _ => SmuflGlyphs.tremolo5,
+  };
+
+  /// The circle of a hole of a wind instrument, filled as far as the hole
+  /// is covered.
+  ///
+  /// The font fills the right half or the bottom half. A hole covered on
+  /// its left or at its top gets the sign that says half open without
+  /// saying which half, rather than one that names the wrong one.
+  static SmuflGlyph hole(Hole hole) => switch (hole.openness) {
+    Openness.closed => SmuflGlyphs.windClosedHole,
+    Openness.open => SmuflGlyphs.windOpenHole,
+    Openness.half => switch (hole.closedHalf) {
+      null || ClosedHalf.right => SmuflGlyphs.windHalfClosedHole1,
+      ClosedHalf.bottom => SmuflGlyphs.windHalfClosedHole2,
+      ClosedHalf.left || ClosedHalf.top => SmuflGlyphs.windHalfClosedHole3,
+    },
+  };
+
+  /// The sign for how far the hand covers the stem of a harmon mute.
+  static SmuflGlyph harmonMute(HarmonMute mute) => switch (mute.openness) {
+    Openness.closed => SmuflGlyphs.brassHarmonMuteClosed,
+    Openness.open => SmuflGlyphs.brassHarmonMuteStemOpen,
+    Openness.half => switch (mute.closedHalf) {
+      ClosedHalf.right => SmuflGlyphs.brassHarmonMuteStemHalfRight,
+      _ => SmuflGlyphs.brassHarmonMuteStemHalfLeft,
+    },
+  };
+
+  /// The sign for a way of ringing a handbell.
+  static SmuflGlyph handbell(HandbellTechnique technique) =>
+      switch (technique) {
+        HandbellTechnique.belltree => SmuflGlyphs.handbellsBelltree,
+        HandbellTechnique.damp => SmuflGlyphs.handbellsDamp3,
+        HandbellTechnique.echo => SmuflGlyphs.handbellsEcho1,
+        HandbellTechnique.gyro => SmuflGlyphs.handbellsGyro,
+        HandbellTechnique.handMartellato => SmuflGlyphs.handbellsHandMartellato,
+        HandbellTechnique.malletLift => SmuflGlyphs.handbellsMalletLft,
+        HandbellTechnique.malletTable => SmuflGlyphs.handbellsMalletBellOnTable,
+        HandbellTechnique.martellato => SmuflGlyphs.handbellsMartellato,
+        HandbellTechnique.martellatoLift => SmuflGlyphs.handbellsMartellatoLift,
+        HandbellTechnique.mutedMartellato =>
+          SmuflGlyphs.handbellsMutedMartellato,
+        HandbellTechnique.pluckLift => SmuflGlyphs.handbellsPluckLift,
+        HandbellTechnique.swing => SmuflGlyphs.handbellsSwing,
+      };
+
+  /// The arrow the font has for [arrow], or null where it has none: one
+  /// that points both ways, one that goes round in a circle.
+  ///
+  /// The sign the file names is used where the font has it.
+  static SmuflGlyph? arrow(Arrow arrow) {
+    final named = arrow.smuflGlyph;
+    if (named != null && SmuflGlyph(named).isDefined) return SmuflGlyph(named);
+    final points = switch (arrow.direction) {
+      ArrowDirection.up => 'Up',
+      ArrowDirection.down => 'Down',
+      ArrowDirection.left => 'Left',
+      ArrowDirection.right => 'Right',
+      ArrowDirection.northwest => 'UpLeft',
+      ArrowDirection.northeast => 'UpRight',
+      ArrowDirection.southeast => 'DownRight',
+      ArrowDirection.southwest => 'DownLeft',
+      _ => null,
+    };
+    if (points == null) return null;
+    final drawn = switch (arrow.style) {
+      ArrowStyle.hollow => 'White',
+      ArrowStyle.single => 'Open',
+      _ => 'Black',
+    };
+    return SmuflGlyph('${arrow.headOnly ? 'arrowhead' : 'arrow'}$drawn$points');
+  }
+
+  /// The sign for a note that is tapped, where the file leaves it to be
+  /// chosen and names the hand, and null where it does not.
+  static SmuflGlyph? tap(Hand? hand) => switch (hand) {
+    Hand.left => SmuflGlyphs.guitarLeftHandTapping,
+    Hand.right => SmuflGlyphs.guitarRightHandTapping,
+    null => null,
+  };
+
+  /// The sign for a bend made with the bar at the bridge, where the file
+  /// says which it is.
+  static SmuflGlyph? bendWithBar(Bend bend) => switch (bend.withBar) {
+    'scoop' => SmuflGlyphs.guitarVibratoBarScoop,
+    'dip' => SmuflGlyphs.guitarVibratoBarDip,
+    _ => null,
   };
 
   static SmuflGlyph articulation(
@@ -400,7 +496,6 @@ abstract final class NotationGlyphs {
     Ornament.mordent => SmuflGlyphs.ornamentMordent,
     Ornament.invertedMordent => SmuflGlyphs.ornamentShortTrill,
     Ornament.schleifer => SmuflGlyphs.ornamentSchleifer,
-    Ornament.tremolo => SmuflGlyphs.tremolo3,
     Ornament.haydn => SmuflGlyphs.ornamentHaydn,
     Ornament.otherOrnament => SmuflGlyphs.ornamentTrill,
   };

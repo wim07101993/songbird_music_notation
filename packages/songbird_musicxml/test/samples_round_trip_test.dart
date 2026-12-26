@@ -30,6 +30,36 @@ void main() {
     expect(_differences(_factsOf(showcase), _factsOf(reopened)), isEmpty);
   });
 
+  test('what no sample says is the same after being written out and read', () {
+    // The samples have one pull-off between them, and no bend, hole, arrow,
+    // handbell, harmon mute, tap or hammer-on, and no two syllables on a
+    // note. Each is here once, so that the comparison is made of them too.
+    final score = const MusicXmlReader().read(_whatNoSampleSays);
+    final reopened = const MusicXmlReader().read(
+      const MusicXmlWriter().write(score),
+    );
+    expect(_differences(_factsOf(score), _factsOf(reopened)), isEmpty);
+
+    // And they are in what is compared: a fact that is not told is not lost.
+    final facts = _factsOf(score).join('\n');
+    for (final told in const [
+      'bends [2.0 before false release false bar null curved, -2.0 before false release true bar null null]',
+      'bends [1.0 before true release false bar dip null]',
+      'hole half bottom thumb square',
+      'arrow northeast filled head only true null arrowBlackUpRight',
+      'arrow null null head only false clockwise null',
+      'handbell malletTable',
+      'harmon mute half left',
+      'tap "T" right',
+      'other "vib." guitarShake',
+      'E4 to F#4 1 "H" above',
+      'F#4 to E4 1 "P" null',
+      'then ["in" begin elision , "ex" single elision null]',
+    ]) {
+      expect(facts, contains(told));
+    }
+  });
+
   final directory = _samplesDirectory();
   if (directory == null) {
     test('the MusicXML sample set is not here', () {
@@ -61,6 +91,108 @@ void main() {
     });
   }
 }
+
+/// A measure of each way of playing a note that is written with a value, of
+/// a hammer-on into a pull-off, and of syllables that share a note.
+const _whatNoSampleSays = '''
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Guitar</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>2</divisions>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <bend shape="curved"><bend-alter>2</bend-alter></bend>
+          <bend><bend-alter>-2</bend-alter><release/></bend>
+        </technical></notations>
+      </note>
+      <note><pitch><step>F</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <bend><bend-alter>1</bend-alter><pre-bend/><with-bar>dip</with-bar></bend>
+        </technical></notations>
+      </note>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <hole><hole-type>thumb</hole-type>
+            <hole-closed location="bottom">half</hole-closed>
+            <hole-shape>square</hole-shape></hole>
+        </technical></notations>
+      </note>
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <arrow smufl="arrowBlackUpRight">
+            <arrow-direction>northeast</arrow-direction>
+            <arrow-style>filled</arrow-style><arrowhead/></arrow>
+        </technical></notations>
+      </note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <arrow><circular-arrow>clockwise</circular-arrow></arrow>
+        </technical></notations>
+      </note>
+      <note><pitch><step>F</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <handbell>mallet table</handbell>
+        </technical></notations>
+      </note>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <harmon-mute><harmon-closed location="left">half</harmon-closed></harmon-mute>
+        </technical></notations>
+      </note>
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <tap hand="right">T</tap>
+          <other-technical smufl="guitarShake">vib.</other-technical>
+        </technical></notations>
+      </note>
+    </measure>
+    <measure number="3">
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <hammer-on type="start" number="1" placement="above">H</hammer-on>
+          <string>4</string><fret>2</fret>
+        </technical></notations>
+      </note>
+      <note><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch>
+        <duration>2</duration><voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <hammer-on type="stop" number="1"/>
+          <pull-off type="start" number="1">P</pull-off>
+          <string>4</string><fret>4</fret>
+        </technical></notations>
+      </note>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <notations><technical>
+          <pull-off type="stop" number="1"/>
+          <string>4</string><fret>2</fret>
+        </technical></notations>
+      </note>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration>
+        <voice>1</voice><type>quarter</type>
+        <lyric number="1"><syllabic>end</syllabic><text>ria</text>
+          <elision>_</elision><syllabic>begin</syllabic><text>in</text>
+          <elision/><text>ex</text></lyric>
+      </note>
+    </measure>
+  </part>
+</score-partwise>
+''';
 
 /// Where the fetched samples live, or null if they have not been fetched.
 Directory? _samplesDirectory() {
@@ -111,7 +243,6 @@ List<String> _differences(List<String> before, List<String> after) {
 /// * the directions the model keeps only the name of, and with them the
 ///   staff, voice and side of a direction that has nothing else to it but
 ///   what it plays;
-/// * the techniques the model keeps without the value a file gives them;
 /// * the measure styles other than the rest of several measures, which the
 ///   writer leaves out on purpose;
 /// * the note value of a rest that fills its measure, which is written
@@ -218,6 +349,19 @@ List<String> _factsOf(model.Score score) {
           'tuplet $ends: ${tuplet.number} ${tuplet.actualNotes} in '
               '${tuplet.normalNotes} bracket ${tuplet.bracket} number '
               '${tuplet.showNumber} ${tuplet.placement.name}',
+        final model.HammerOn hammerOn =>
+          'hammer-on $ends: '
+              '${(hammerOn.start as model.Chord).notes[hammerOn.startNoteIndex].displayPitch}'
+              ' to '
+              '${(hammerOn.end as model.Chord).notes[hammerOn.endNoteIndex].displayPitch}'
+              ' ${hammerOn.number} "${hammerOn.text}" '
+              '${hammerOn.placement?.name}',
+        final model.PullOff pullOff =>
+          'pull-off $ends: '
+              '${(pullOff.start as model.Chord).notes[pullOff.startNoteIndex].displayPitch}'
+              ' to '
+              '${(pullOff.end as model.Chord).notes[pullOff.endNoteIndex].displayPitch}'
+              ' ${pullOff.number} "${pullOff.text}" ${pullOff.placement?.name}',
         _ => '${spanner.runtimeType} $ends',
       });
     }
@@ -367,7 +511,7 @@ List<String> _factsOfMeasure(
             '${_sorted(chord.ornaments.map((mark) => mark.name))} '
             '${_sorted([
               for (final mark in chord.technicals)
-                if (_canBeWritten(mark) && !_isSaidOfOneNote(mark)) mark.name,
+                if (!_isSaidOfOneNote(mark)) mark.name,
             ])} '
             'fermatas ${_fermatas(chord.fermatas)} tremolo '
             '${chord.tremolo?.marks} ${chord.tremolo?.kind.name}',
@@ -383,7 +527,8 @@ List<String> _factsOfMeasure(
           facts.add(
             '$name lyric ${lyric.number}: "${lyric.text}" '
             '${lyric.syllabic.name} ${lyric.name} extend ${lyric.extend} '
-            'elision ${lyric.elision} ${lyric.placement.name}',
+            'elision ${lyric.elision} ${lyric.placement.name} then '
+            '${[for (final syllable in lyric.joinedSyllables) '"${syllable.text}" ${syllable.syllabic.name} elision ${syllable.elision}']}',
           );
         }
       case final model.Rest rest:
@@ -447,23 +592,31 @@ String _note(model.Note note) {
       'parentheses ${note.parentheses}, instrument ${note.instrumentId}, '
       'colour ${note.color}, string ${note.string} fret ${note.fret} finger '
       '${note.fingering} pluck ${note.pluck} harmonic '
-      '${note.harmonic?.name}, printed ${note.printObject} spaced '
-      '${note.printSpacing}';
+      '${note.harmonic?.name}, ${_valuedTechniques(note)}, printed '
+      '${note.printObject} spaced ${note.printSpacing}';
 }
 
-/// Whether the writer can say [technical] again. Those it cannot are the ones
-/// a file gives a value the model does not keep: where a hammer-on begins and
-/// ends, how far a string is bent, which hole is covered.
-bool _canBeWritten(model.Technical technical) => switch (technical) {
-  model.Technical.hammerOn ||
-  model.Technical.pullOff ||
-  model.Technical.bend ||
-  model.Technical.hole ||
-  model.Technical.arrow ||
-  model.Technical.handbell ||
-  model.Technical.harmonMute => false,
-  _ => true,
-};
+/// The ways of playing [note] that a file writes with a value: how far the
+/// string is bent, which hole is covered, where the arrow points.
+String _valuedTechniques(model.Note note) {
+  final hole = note.hole;
+  final arrow = note.arrow;
+  final mute = note.harmonMute;
+  final tap = note.tap;
+  final other = note.otherTechnical;
+  return [
+    'bends ${[for (final bend in note.bends) '${bend.semitones} before ${bend.preBend} release ${bend.release} bar ${bend.withBar} ${bend.shape?.name}']}',
+    if (hole != null)
+      'hole ${hole.openness.name} ${hole.closedHalf?.name} ${hole.type} ${hole.shape}',
+    if (arrow != null)
+      'arrow ${arrow.direction?.name} ${arrow.style?.name} head only ${arrow.headOnly} ${arrow.rotation?.name} ${arrow.smuflGlyph}',
+    if (note.handbell != null) 'handbell ${note.handbell!.name}',
+    if (mute != null)
+      'harmon mute ${mute.openness.name} ${mute.closedHalf?.name}',
+    if (tap != null) 'tap "${tap.text}" ${tap.hand?.name}',
+    if (other != null) 'other "${other.text}" ${other.smuflGlyph}',
+  ].join(' ');
+}
 
 /// Whether [technical] is in a chord's list only to say that one of its notes
 /// has it. The note says which finger, string or fret, and is where the
@@ -487,8 +640,8 @@ String _directionType(model.DirectionType type) => switch (type) {
   final model.WedgeDirection wedge =>
     'wedge ${wedge.type.name} ${wedge.number} ${wedge.spread}',
   final model.MetronomeDirection metronome =>
-    'metronome ${metronome.beatUnit} ${metronome.beatUnitDots} = '
-        '${metronome.perMinute} ${metronome.secondBeatUnit} '
+    'metronome ${metronome.beatUnit.name} ${metronome.beatUnitDots} = '
+        '${metronome.perMinute} ${metronome.secondBeatUnit?.name} '
         '${metronome.secondBeatUnitDots} in parentheses '
         '${metronome.parentheses}',
   final model.OctaveShiftDirection shift =>

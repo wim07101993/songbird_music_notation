@@ -6,7 +6,7 @@ import 'package:songbird_music_notation/src/layout/chord_symbol.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';
-import 'package:songbird_music_notation/src/layout/layout_elements.dart';
+import 'package:songbird_music_notation/src/layout/written_lyric.dart';
 import 'package:songbird_score/songbird_score.dart';
 
 /// One vertical slice of a measure: everything that starts at the same moment,
@@ -462,28 +462,6 @@ class SpacingEngine {
     return stemX + metrics.glyphRight(flag);
   }
 
-  /// How far an event reaches to either side of its column.
-  /// Whether [chord] moves aside for another voice sounding with it.
-  bool _stepsAside(
-    Chord chord,
-    Measure measure,
-    MusicalContext context,
-    Clef clef,
-  ) {
-    final lines = context.detailsFor(chord.staff).staffLines;
-    for (final event in measure.eventsOnStaff(chord.staff)) {
-      if (event is! Chord || identical(event, chord)) continue;
-      if (event.voice == chord.voice) continue;
-      if (event.position != chord.position) continue;
-      if (event.isGrace != chord.isGrace) continue;
-      if (!event.isPrinted) continue;
-      if (ChordShape.stepsAsideFrom(chord, event, clef, lineCount: lines)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /// How far [chord] is drawn to the left of the place it stands at: a
   /// notehead across the stem, a parenthesis, its accidentals and finger
   /// numbers, the wavy line of a spread chord. A run of grace notes before
@@ -516,6 +494,7 @@ class SpacingEngine {
     _ => true,
   };
 
+  /// How far [event] reaches to either side of its column.
   _Extents _extentsOf(
     MusicalEvent event,
     MusicalContext context,
@@ -553,6 +532,7 @@ class SpacingEngine {
 
         final shape = ChordShape.of(
           chord,
+          measure,
           clef,
           lineCount: context.detailsFor(chord.staff).staffLines,
         );
@@ -574,14 +554,12 @@ class SpacingEngine {
         // Widening the column to hold the text is what keeps a vocal line
         // readable.
         for (final lyric in chord.lyrics) {
-          if (lyric.text.isEmpty) continue;
-          final width = metrics
-              .measureText(
-                lyric.text,
-                fontSize: style.lyricFontSize,
-                role: ElementRole.lyric,
-              )
-              .width;
+          if (lyric.text.isEmpty && lyric.joinedSyllables.isEmpty) continue;
+          final width = WrittenLyric.of(
+            lyric,
+            style: style,
+            metrics: metrics,
+          ).width;
           final overhang = (width - right) / 2;
           if (overhang > 0) {
             left = math.max(left, overhang);
@@ -618,7 +596,12 @@ class SpacingEngine {
 
         // And a voice that steps out of another's way needs the room it steps
         // into, or it is drawn back over the note before it.
-        final aside = _stepsAside(chord, measure, context, clef);
+        final aside = ChordShape.stepsAsideIn(
+          chord,
+          measure,
+          clef,
+          lineCount: context.detailsFor(chord.staff).staffLines,
+        );
         if (aside) left += headWidth;
 
         // A chord to be spread carries a wavy line down its left side.
