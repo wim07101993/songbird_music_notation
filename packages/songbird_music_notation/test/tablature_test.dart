@@ -103,4 +103,103 @@ void main() {
       closeTo((geometry.lineY(1) + geometry.lineY(6)) / 2, 0.1),
     );
   });
+
+  test('a slur of the upper of two voices is bowed away from the staff', () {
+    // Fret numbers have no stems to say which voice is the upper one, and the
+    // slur was bowed down across the numbers of the strings below.
+    CurveElement slurWith({required bool secondVoice}) {
+      Chord fret(int beat, int string, int fret, {int voice = 1}) => Chord(
+        position: Fraction(beat, 4),
+        rhythm: const RhythmicDuration(NoteType.half),
+        voice: voice,
+        stem: voice == 1 ? StemDirection.up : StemDirection.down,
+        notes: [Note(pitch: Pitch.parse('E4'), string: string, fret: fret)],
+      );
+      final guitar = Part(id: 'P1', name: 'Guitar');
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(4, 4)
+        ..clefs[1] = const Clef(sign: ClefSign.tab, line: 5)
+        ..staffDetails[allStaves] = const StaffDetails(staffLines: 6);
+      final from = fret(0, 1, 5);
+      final to = fret(2, 1, 7);
+      measure
+        ..add(from)
+        ..add(to);
+      if (secondVoice) {
+        measure.add(
+          Chord(
+            position: Fraction.zero,
+            rhythm: const RhythmicDuration(NoteType.whole),
+            voice: 2,
+            stem: StemDirection.down,
+            notes: [Note(pitch: Pitch.parse('E2'), string: 6, fret: 0)],
+          ),
+        );
+      }
+      guitar.measures.add(measure);
+      guitar.spanners.add(Slur(start: from, end: to));
+      final staff = LayoutEngine(
+        font: font,
+      ).layout(Score(parts: [guitar]), width: 80).systems.single.staves.single;
+      return staff.elements.whereType<CurveElement>().single;
+    }
+
+    final alone = slurWith(secondVoice: false);
+    final upper = slurWith(secondVoice: true);
+    // Up is towards smaller y: the curve rises from where it starts.
+    expect(alone.control1.dy, lessThan(alone.start.dy));
+    expect(upper.control1.dy, lessThan(upper.start.dy));
+    expect(upper.start.dy, closeTo(alone.start.dy, 0.01));
+  });
+
+  test('a click on a fret number finds the note it stands for', () {
+    // A number is written on the line of its string, and the click went to
+    // the line.
+    final layout = LayoutEngine(font: font).layout(buildTabScore(), width: 120);
+    final system = layout.systems.single;
+    final staff = system.staves.single;
+    final numbers = staff.elements.whereType<TextElement>().where(
+      (element) => element.role == ElementRole.tabNumber,
+    );
+    expect(numbers, hasLength(3));
+    for (final number in numbers) {
+      final centre = number.bounds.center;
+      final hit = layout.hitTest(
+        Offset(system.left + centre.dx, staff.pageY(centre.dy)),
+      );
+      expect(hit!.element.role, ElementRole.tabNumber);
+      expect(hit.event, same(number.owner));
+    }
+  });
+
+  test('a tap and a bend are written over the figures they are said of', () {
+    // A tablature says the string and the finger by where a figure stands,
+    // and nothing was written over it at all: nor what it does not say.
+    final score = buildTabScore();
+    final chords = score.parts.single.measures.single.events
+        .whereType<Chord>()
+        .toList();
+    chords.first.notes.single.tap = const Tap();
+    chords.last.notes.last.bends = const [Bend(semitones: 2)];
+
+    final staff = LayoutEngine(
+      font: font,
+    ).layout(score, width: 120).systems.single.staves.single;
+    final written = staff.elements
+        .whereType<TextElement>()
+        .where((text) => text.role == ElementRole.technique)
+        .toList();
+    expect(written.map((text) => text.text), ['T', 'full']);
+    for (final text in written) {
+      expect(text.bounds.bottom, lessThan(0), reason: '${text.text} is on it');
+    }
+    // And not the string of the note, which its figure stands on.
+    expect(
+      staff.elements.whereType<GlyphElement>().where(
+        (glyph) => glyph.role == ElementRole.technique,
+      ),
+      isEmpty,
+    );
+  });
 }

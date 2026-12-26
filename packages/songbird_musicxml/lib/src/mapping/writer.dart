@@ -38,6 +38,14 @@ class MusicXmlWriter {
     movementNumber: score.metadata.movementNumber,
     identification: _identification(score),
     defaults: _defaults(score.defaults),
+    credit: [
+      for (final credit in score.credits)
+        dom.Credit(
+          items: [
+            dom.CreditItem(creditWords: dom.FormattedTextId(value: credit)),
+          ],
+        ),
+    ],
     partList: _partList(score),
     part: [for (final part in score.parts) _writePart(part)],
   );
@@ -68,12 +76,75 @@ class MusicXmlWriter {
     pageLayout: dom.PageLayout(
       pageWidth: defaults.pageLayout.pageWidth,
       pageHeight: defaults.pageLayout.pageHeight,
+      pageMargins: _pageMargins(defaults.pageLayout),
     ),
     systemLayout: dom.SystemLayout(
+      // The format has no way to state one side without the other.
+      systemMargins:
+          defaults.systemLayout.leftMargin == null ||
+              defaults.systemLayout.rightMargin == null
+          ? null
+          : dom.SystemMargins(
+              leftMargin: defaults.systemLayout.leftMargin!,
+              rightMargin: defaults.systemLayout.rightMargin!,
+            ),
       systemDistance: defaults.systemLayout.systemDistance,
       topSystemDistance: defaults.systemLayout.topSystemDistance,
     ),
+    staffLayout: [
+      if (defaults.staffDistance != null)
+        dom.StaffLayout(staffDistance: defaults.staffDistance),
+    ],
+    musicFont: defaults.musicFont == null
+        ? null
+        : dom.EmptyFont(fontFamily: defaults.musicFont),
+    wordFont: defaults.wordFont == null
+        ? null
+        : dom.EmptyFont(fontFamily: defaults.wordFont),
+    lyricFont: [
+      if (defaults.lyricFont != null)
+        dom.LyricFont(fontFamily: defaults.lyricFont),
+    ],
   );
+
+  /// The margins of the odd and the even pages, as one statement where they
+  /// are the same. The format wants all four sides of a page or none, so a
+  /// page that has only some of them stated is written without.
+  List<dom.PageMargins> _pageMargins(model.PageLayout layout) {
+    final odd = [
+      layout.oddMarginLeft,
+      layout.oddMarginRight,
+      layout.oddMarginTop,
+      layout.oddMarginBottom,
+    ];
+    final even = [
+      layout.evenMarginLeft,
+      layout.evenMarginRight,
+      layout.evenMarginTop,
+      layout.evenMarginBottom,
+    ];
+    final isSameOnBoth = [
+      for (var side = 0; side < odd.length; side++) odd[side] == even[side],
+    ].every((same) => same);
+    return [
+      for (final (type, [left, right, top, bottom]) in [
+        if (isSameOnBoth)
+          (dom.MarginType.both, odd)
+        else ...[
+          (dom.MarginType.odd, odd),
+          (dom.MarginType.even, even),
+        ],
+      ])
+        if (left != null && right != null && top != null && bottom != null)
+          dom.PageMargins(
+            type: type,
+            leftMargin: left,
+            rightMargin: right,
+            topMargin: top,
+            bottomMargin: bottom,
+          ),
+    ];
+  }
 
   dom.PartList _partList(model.Score score) {
     final items = <dom.PartListItem>[];
@@ -249,18 +320,34 @@ class _PartWriter {
   }) {
     final items = <dom.MusicDataItem>[];
 
-    if (measure.printHint != null && !measure.printHint!.isEmpty) {
-      final hint = measure.printHint!;
-      items.add(
-        dom.MusicDataItem(
-          print: dom.Print(
-            newSystem: hint.newSystem ? dom.YesNo.yes : null,
-            newPage: hint.newPage ? dom.YesNo.yes : null,
-            blankPage: hint.blankPage,
-            pageNumber: hint.pageNumber,
+    final hint = measure.printHint;
+    if (hint != null) {
+      // The distances are stated on their own as often as with a break: the
+      // first measure of a score gives the place of its first system.
+      final hasDistances =
+          hint.systemDistance != null || hint.topSystemDistance != null;
+      if (!hint.isEmpty ||
+          hint.pageNumber != null ||
+          hint.staffSpacing != null ||
+          hasDistances) {
+        items.add(
+          dom.MusicDataItem(
+            print: dom.Print(
+              systemLayout: hasDistances
+                  ? dom.SystemLayout(
+                      systemDistance: hint.systemDistance,
+                      topSystemDistance: hint.topSystemDistance,
+                    )
+                  : null,
+              staffSpacing: hint.staffSpacing,
+              newSystem: hint.newSystem ? dom.YesNo.yes : null,
+              newPage: hint.newPage ? dom.YesNo.yes : null,
+              blankPage: hint.blankPage,
+              pageNumber: hint.pageNumber,
+            ),
           ),
-        ),
-      );
+        );
+      }
     }
 
     // The first measure always states divisions, even when the source did not,
@@ -279,7 +366,12 @@ class _PartWriter {
 
     if (measure.leftBarline != null) {
       items.add(
-        dom.MusicDataItem(barline: _writeBarline(measure.leftBarline!)),
+        dom.MusicDataItem(
+          barline: _writeBarline(
+            measure.leftBarline!,
+            location: dom.RightLeftMiddle.left,
+          ),
+        ),
       );
     }
 
@@ -337,7 +429,7 @@ class _PartWriter {
               forward: dom.Forward(
                 duration: _divisions(event.position - cursor),
                 voice: '${group.voice}',
-                staff: group.staff,
+                staff: event.staff,
               ),
             ),
           );
@@ -350,14 +442,11 @@ class _PartWriter {
           case final model.Rest rest:
             items.add(dom.MusicDataItem(note: _writeRest(rest)));
           case final model.Direction direction:
-            items.add(
-              dom.MusicDataItem(
-                direction: _writeDirection(
-                  direction,
-                  offset: _offsetFrom(cursor, event),
-                ),
-              ),
+            final written = _writeDirection(
+              direction,
+              offset: _offsetFrom(cursor, event),
             );
+            if (written != null) items.add(written);
           case final model.Harmony harmony:
             items.add(
               dom.MusicDataItem(
@@ -374,7 +463,28 @@ class _PartWriter {
       }
 
       if (groupIndex == 0) {
+        // The changes the first voice has no event at or after: under a note
+        // it is still holding, or past its last one. Each is written where it
+        // stands, which may be back inside that note.
         for (final change in pendingChanges) {
+          if (change.position < cursor) {
+            items.add(
+              dom.MusicDataItem(
+                backup: dom.Backup(
+                  duration: _divisions(cursor - change.position),
+                ),
+              ),
+            );
+          } else if (change.position > cursor) {
+            items.add(
+              dom.MusicDataItem(
+                forward: dom.Forward(
+                  duration: _divisions(change.position - cursor),
+                ),
+              ),
+            );
+          }
+          cursor = change.position;
           items.add(
             dom.MusicDataItem(
               attributes: _writeAttributes(
@@ -390,7 +500,17 @@ class _PartWriter {
 
     if (measure.rightBarline != null) {
       items.add(
-        dom.MusicDataItem(barline: _writeBarline(measure.rightBarline!)),
+        dom.MusicDataItem(
+          barline: _writeBarline(
+            measure.rightBarline!,
+            // One that stands inside the measure is kept in this slot too,
+            // and only its own location says so.
+            location:
+                measure.rightBarline!.location == model.BarlineLocation.middle
+                ? dom.RightLeftMiddle.middle
+                : dom.RightLeftMiddle.right,
+          ),
+        ),
       );
     }
 
@@ -410,22 +530,68 @@ class _PartWriter {
       ? dom.Offset(value: _divisions(event.position - cursor))
       : null;
 
-  /// The events of a measure split by staff and voice, in the order they
-  /// should be written.
+  /// The events of a measure split into the lines it is written as, in the
+  /// order they should be written.
+  ///
+  /// A voice is one line wherever it goes, and is written in one pass even
+  /// when it moves between the staves: torn apart by staff, the slurs it
+  /// carries across are read back with their ends in the wrong order. Only a
+  /// voice number that sounds on two staves at once, as in a part that numbers
+  /// the voices of each staff from one, is written a staff at a time.
   List<_VoiceGroup> _voiceGroups(model.Measure measure) {
-    final groups = <String, _VoiceGroup>{};
-    for (final event in measure.eventsInOrder) {
-      final key = '${event.staff}:${event.voice}';
-      groups
-          .putIfAbsent(key, () => _VoiceGroup(event.staff, event.voice))
-          .events
-          .add(event);
+    final ordered = measure.eventsInOrder;
+
+    final soundingOnTwoStaves = <int>{};
+    final reached = <int, Map<int, model.Fraction>>{};
+    for (final event in ordered) {
+      if (!event.duration.isPositive) continue;
+      final ends = reached.putIfAbsent(event.voice, () => {});
+      for (final MapEntry(key: staff, value: end) in ends.entries) {
+        if (staff != event.staff && end > event.position) {
+          soundingOnTwoStaves.add(event.voice);
+        }
+      }
+      final end = ends[event.staff];
+      if (end == null || event.endPosition > end) {
+        ends[event.staff] = event.endPosition;
+      }
     }
-    final result = groups.values.toList()
-      ..sort((a, b) {
-        final byStaff = a.staff.compareTo(b.staff);
-        return byStaff != 0 ? byStaff : a.voice.compareTo(b.voice);
-      });
+
+    final lines = <(int?, int), List<model.MusicalEvent>>{};
+    for (final event in measure.events) {
+      final key = soundingOnTwoStaves.contains(event.voice)
+          ? (event.staff, event.voice)
+          : (null, event.voice);
+      lines.putIfAbsent(key, () => []).add(event);
+    }
+
+    final result = <_VoiceGroup>[];
+    for (final events in lines.values) {
+      // Within a line, what takes no time comes before the note it stands
+      // at, whichever staff either is on: a grace note of the left hand that
+      // leads into a note of the right is written, and so read, ahead of it.
+      // Otherwise the order is the measure's own.
+      final inOrder = events.indexed.toList()
+        ..sort((a, b) {
+          final (aListed, aEvent) = a;
+          final (bListed, bEvent) = b;
+          final byTime = aEvent.position.compareTo(bEvent.position);
+          if (byTime != 0) return byTime;
+          final aWaits = aEvent.duration.isPositive;
+          final bWaits = bEvent.duration.isPositive;
+          if (aWaits != bWaits) return aWaits ? 1 : -1;
+          return aListed.compareTo(bListed);
+        });
+      final (_, first) = inOrder.first;
+      result.add(
+        _VoiceGroup(first.staff, first.voice)
+          ..events.addAll([for (final (_, event) in inOrder) event]),
+      );
+    }
+    result.sort((a, b) {
+      final byStaff = a.staff.compareTo(b.staff);
+      return byStaff != 0 ? byStaff : a.voice.compareTo(b.voice);
+    });
     return result;
   }
 
@@ -442,8 +608,8 @@ class _PartWriter {
           number: entry.key == model.allStaves ? null : entry.key,
           items: [
             dom.KeyItem(fifths: entry.value.fifths),
-            if (entry.value.mode != model.Mode.none)
-              dom.KeyItem(mode: entry.value.mode.name),
+            // "none" as well: a key without a stated mode is read as major.
+            dom.KeyItem(mode: entry.value.mode.name),
           ],
         ),
     ],
@@ -478,9 +644,25 @@ class _PartWriter {
       for (final entry in attributes.staffDetails.entries)
         dom.StaffDetails(
           number: entry.key == model.allStaves ? null : entry.key,
+          staffType: dom.StaffType.parse(entry.value.staffType),
           staffLines: entry.value.staffLines,
+          staffTuning: [
+            for (final tuning in entry.value.tunings)
+              if (dom.Step.parse(tuning.step) case final step?)
+                dom.StaffTuning(
+                  line: tuning.line,
+                  tuningStep: step,
+                  tuningAlter: tuning.alter == 0 ? null : tuning.alter,
+                  tuningOctave: tuning.octave,
+                ),
+          ],
           capo: entry.value.capo,
+          staffSize: entry.value.staffSize == null
+              ? null
+              : dom.StaffSize(value: entry.value.staffSize!),
+          showFrets: dom.ShowFrets.parse(entry.value.showFrets),
           printObject: entry.value.printObject ? null : dom.YesNo.no,
+          printSpacing: entry.value.printSpacing ? null : dom.YesNo.no,
         ),
     ],
     // Only the multi-measure rest: it is the one measure style the model
@@ -517,12 +699,14 @@ class _PartWriter {
         ],
       );
 
-  dom.Barline _writeBarline(model.Barline barline) => dom.Barline(
-    location: switch (barline.location) {
-      model.BarlineLocation.left => dom.RightLeftMiddle.left,
-      model.BarlineLocation.middle => dom.RightLeftMiddle.middle,
-      model.BarlineLocation.right => dom.RightLeftMiddle.right,
-    },
+  /// Writes [barline] at [location], which is the side of the measure it is
+  /// kept on: a barline put in a measure's left slot is a left barline
+  /// whatever its own location was left saying.
+  dom.Barline _writeBarline(
+    model.Barline barline, {
+    required dom.RightLeftMiddle location,
+  }) => dom.Barline(
+    location: location,
     barStyle: dom.BarStyleColor(value: _barStyle(barline.style)),
     repeat: barline.repeat == null
         ? null
@@ -532,7 +716,9 @@ class _PartWriter {
                 ? dom.BackwardForward.forward
                 : dom.BackwardForward.backward,
             times: barline.repeat!.times,
+            winged: dom.Winged.parse(barline.repeat!.winged),
           ),
+    fermata: [for (final fermata in barline.fermatas) _fermata(fermata)],
     ending: barline.ending == null
         ? null
         : dom.Ending(
@@ -622,6 +808,11 @@ class _PartWriter {
     for (final tie in _tieTypes(note.tie)) {
       items.add(dom.NoteItem(tie: dom.Tie(type: tie)));
     }
+    if (note.instrumentId != null) {
+      items.add(
+        dom.NoteItem(instrument: dom.Instrument(id: note.instrumentId!)),
+      );
+    }
     items.add(dom.NoteItem(voice: '${chord.voice}'));
     items.add(
       dom.NoteItem(
@@ -666,7 +857,9 @@ class _PartWriter {
         ),
       );
     }
-    if (chord.stem != model.StemDirection.none) {
+    if (!chord.printStem) {
+      items.add(dom.NoteItem(stem: dom.Stem(value: dom.StemValue.none)));
+    } else if (chord.stem != model.StemDirection.none) {
       items.add(dom.NoteItem(stem: dom.Stem(value: _stemValue(chord.stem))));
     }
     // Parentheses are an attribute of the notehead element, so a note in
@@ -721,6 +914,11 @@ class _PartWriter {
 
   dom.Note _writeRest(model.Rest rest) {
     final display = rest.displayPitch;
+    final notations = [
+      ..._writeTuplets(rest),
+      for (final fermata in rest.fermatas)
+        dom.NotationsItem(fermata: _fermata(fermata)),
+    ];
     return dom.Note(
       items: [
         if (rest.cue) dom.NoteItem(cue: dom.Empty()),
@@ -733,55 +931,53 @@ class _PartWriter {
         ),
         dom.NoteItem(duration: _divisions(rest.duration)),
         dom.NoteItem(voice: '${rest.voice}'),
-        if (!rest.isMeasureRest)
+        if (!rest.isMeasureRest) ...[
           dom.NoteItem(
             type: dom.NoteType(value: _noteTypeValue(rest.rhythm.type)),
           ),
-        for (var i = 0; i < (rest.isMeasureRest ? 0 : rest.rhythm.dots); i++)
-          dom.NoteItem(dot: dom.EmptyPlacement()),
+          for (var i = 0; i < rest.rhythm.dots; i++)
+            dom.NoteItem(dot: dom.EmptyPlacement()),
+          // A rest inside a tuplet is shortened by it as the notes are, and
+          // a reader that is not told so takes the rest at its plain length
+          // and moves everything after it along.
+          if (rest.rhythm.isTuplet)
+            dom.NoteItem(
+              timeModification: dom.TimeModification(
+                actualNotes: rest.rhythm.timeModification.actualNotes,
+                normalNotes: rest.rhythm.timeModification.normalNotes,
+              ),
+            ),
+        ],
         dom.NoteItem(staff: rest.staff),
+        if (notations.isNotEmpty)
+          dom.NoteItem(notations: dom.Notations(items: notations)),
       ],
       printObject: rest.printObject ? null : dom.YesNo.no,
       printSpacing: rest.printSpacing ? null : dom.YesNo.no,
     );
   }
 
+  /// The `<notations>` of the first note of a chord, which carries what is
+  /// said of the chord as a whole along with what is its own.
   dom.Notations? _writeNotations(model.Chord chord, model.Note note) {
-    final items = <dom.NotationsItem>[];
+    final items = <dom.NotationsItem>[..._writeTied(chord, note)];
 
-    if (note.tied) {
-      // The side the tie is bowed to and the line it is drawn in are written
-      // on the note it starts from, which is where a reader looks for them,
-      // and on the element that starts it: a note that ends one tie and
-      // begins the next has one for each, and the one that ends a tie says
-      // nothing about the tie that follows.
-      final tie = _startsAt[chord]
-          ?.whereType<model.Tie>()
-          .where((tie) => identical(chord.notes[tie.startNoteIndex], note))
-          .firstOrNull;
-      for (final type in _tiedTypes(note.tie)) {
-        final starts = type == dom.TiedType.start;
+    // The slurs that end here before the ones that begin here. Two slurs
+    // that meet on a note commonly carry the same number, and a reader that
+    // is given the beginning first takes the ending after it for the end of
+    // the new slur: one slur from this note to itself, and no other.
+    for (final spanner in _endsAt[chord] ?? const <model.Spanner>[]) {
+      if (spanner is model.Slur) {
         items.add(
           dom.NotationsItem(
-            tied: dom.Tied(
-              type: type,
-              orientation: switch (starts ? tie?.orientation : null) {
-                model.LineOrientation.over => dom.OverUnder.over,
-                model.LineOrientation.under => dom.OverUnder.under,
-                _ => null,
-              },
-              placement: switch (starts ? tie?.placement : null) {
-                model.Placement.above => dom.AboveBelow.above,
-                model.Placement.below => dom.AboveBelow.below,
-                null => null,
-              },
-              lineType: starts ? _lineType(tie?.lineStyle) : null,
+            slur: dom.Slur(
+              type: dom.StartStopContinue.stop,
+              number: spanner.number,
             ),
           ),
         );
       }
     }
-
     for (final spanner in _startsAt[chord] ?? const <model.Spanner>[]) {
       if (spanner is model.Slur) {
         items.add(
@@ -805,45 +1001,11 @@ class _PartWriter {
             ),
           ),
         );
-      } else if (spanner is model.Tuplet) {
-        items.add(
-          dom.NotationsItem(
-            tuplet: dom.Tuplet(
-              type: dom.StartStop.start,
-              number: spanner.number,
-              bracket: switch (spanner.bracket) {
-                true => dom.YesNo.yes,
-                false => dom.YesNo.no,
-                null => null,
-              },
-            ),
-          ),
-        );
       }
     }
-    for (final spanner in _endsAt[chord] ?? const <model.Spanner>[]) {
-      if (spanner is model.Slur) {
-        items.add(
-          dom.NotationsItem(
-            slur: dom.Slur(
-              type: dom.StartStopContinue.stop,
-              number: spanner.number,
-            ),
-          ),
-        );
-      } else if (spanner is model.Tuplet) {
-        items.add(
-          dom.NotationsItem(
-            tuplet: dom.Tuplet(
-              type: dom.StartStop.stop,
-              number: spanner.number,
-            ),
-          ),
-        );
-      }
-    }
+    items.addAll(_writeTuplets(chord));
 
-    final technical = _writeTechnical(note);
+    final technical = _writeTechnical(chord, note, isFirstOfChord: true);
     if (technical != null) {
       items.add(dom.NotationsItem(technical: technical));
     }
@@ -861,16 +1023,17 @@ class _PartWriter {
       );
     }
     if (chord.ornaments.isNotEmpty || chord.tremolo != null) {
+      final tremolo = chord.tremolo;
       items.add(
         dom.NotationsItem(
           ornaments: dom.Ornaments(
             items: [
               for (final ornament in chord.ornaments) _ornamentItem(ornament),
-              if (chord.tremolo != null)
+              if (tremolo != null)
                 dom.OrnamentsItem(
                   tremolo: dom.Tremolo(
-                    value: chord.tremolo!.marks,
-                    type: switch (chord.tremolo!.kind) {
+                    value: tremolo.marks,
+                    type: switch (tremolo.kind) {
                       model.TremoloKind.start => dom.TremoloType.start,
                       model.TremoloKind.stop => dom.TremoloType.stop,
                       model.TremoloKind.unmeasured =>
@@ -885,54 +1048,151 @@ class _PartWriter {
       );
     }
     for (final fermata in chord.fermatas) {
-      items.add(
-        dom.NotationsItem(
-          fermata: dom.Fermata(
-            value: _fermataShape(fermata.shape),
-            type: fermata.placement == model.Placement.below
-                ? dom.UprightInverted.inverted
-                : dom.UprightInverted.upright,
-          ),
-        ),
-      );
+      items.add(dom.NotationsItem(fermata: _fermata(fermata)));
     }
     if (chord.arpeggiate) {
       items.add(dom.NotationsItem(arpeggiate: dom.Arpeggiate()));
+    }
+    if (chord.nonArpeggiate) {
+      items.add(
+        dom.NotationsItem(
+          nonArpeggiate: dom.NonArpeggiate(type: dom.TopBottom.bottom),
+        ),
+      );
     }
 
     return items.isEmpty ? null : dom.Notations(items: items);
   }
 
   /// The `<notations>` of a chord note other than the first, which carries
-  /// only what is its own: its tie, and how it is fingered.
+  /// only what is its own: its tie, how it is fingered, and its place in an
+  /// arpeggio, which the format marks on every note the sign reaches.
   dom.Notations? _writeOwnNotations(model.Chord chord, model.Note note) {
-    final tie = _startsAt[chord]
-        ?.whereType<model.Tie>()
-        .where((tie) => identical(chord.notes[tie.startNoteIndex], note))
-        .firstOrNull;
-    final technical = _writeTechnical(note);
+    final technical = _writeTechnical(chord, note, isFirstOfChord: false);
     final items = [
-      if (note.tied)
-        for (final type in _tiedTypes(note.tie))
-          dom.NotationsItem(
-            tied: dom.Tied(
-              type: type,
-              lineType: type == dom.TiedType.start
-                  ? _lineType(tie?.lineStyle)
-                  : null,
-            ),
-          ),
+      ..._writeTied(chord, note),
       if (technical != null) dom.NotationsItem(technical: technical),
+      if (chord.arpeggiate) dom.NotationsItem(arpeggiate: dom.Arpeggiate()),
+      // The bracket of a chord that is not to be spread is closed on its
+      // highest note, which is the last one written.
+      if (chord.nonArpeggiate && identical(note, chord.sortedNotes.last))
+        dom.NotationsItem(
+          nonArpeggiate: dom.NonArpeggiate(type: dom.TopBottom.top),
+        ),
     ];
     return items.isEmpty ? null : dom.Notations(items: items);
   }
 
-  /// How one note is played: the string and fret a tablature staff is written
-  /// from, the fingers, and whether it is a harmonic.
+  /// The `<tied>` elements of [note]: one for a tie it ends, one for a tie it
+  /// begins.
   ///
-  /// The only techniques this writes. The rest live on the chord, without the
-  /// values a file gives them, and would be repeated once per notehead.
-  dom.Technical? _writeTechnical(model.Note note) {
+  /// The side a tie is bowed to and the line it is drawn in are written on
+  /// the element that starts it, which is where a reader looks for them. A
+  /// note that ends one tie and begins the next has an element for each, and
+  /// the one that ends a tie says nothing about the tie that follows.
+  List<dom.NotationsItem> _writeTied(model.Chord chord, model.Note note) {
+    if (!note.tied) return const [];
+    final tie = _startsAt[chord]
+        ?.whereType<model.Tie>()
+        .where((tie) => identical(chord.notes[tie.startNoteIndex], note))
+        .firstOrNull;
+    return [
+      for (final type in _tiedTypes(note.tie))
+        dom.NotationsItem(
+          tied: type == dom.TiedType.start
+              ? dom.Tied(
+                  type: type,
+                  orientation: switch (tie?.orientation) {
+                    model.LineOrientation.over => dom.OverUnder.over,
+                    model.LineOrientation.under => dom.OverUnder.under,
+                    model.LineOrientation.auto || null => null,
+                  },
+                  placement: switch (tie?.placement) {
+                    model.Placement.above => dom.AboveBelow.above,
+                    model.Placement.below => dom.AboveBelow.below,
+                    null => null,
+                  },
+                  lineType: _lineType(tie?.lineStyle),
+                )
+              : dom.Tied(type: type),
+        ),
+    ];
+  }
+
+  /// The `<tuplet>` elements of the tuplets that end and that begin on
+  /// [event], a rest as readily as a chord.
+  ///
+  /// The endings first, as with slurs. What a tuplet looks like is said where
+  /// it begins, and only where it differs from what a reader assumes of one
+  /// that says nothing: a number, printed above.
+  List<dom.NotationsItem> _writeTuplets(model.MusicalEvent event) {
+    final ratio = switch (event) {
+      model.Chord(:final rhythm) ||
+      model.Rest(:final rhythm) => rhythm.timeModification,
+      _ => model.TimeModification.none,
+    };
+    return [
+      for (final spanner in _endsAt[event] ?? const <model.Spanner>[])
+        if (spanner is model.Tuplet)
+          dom.NotationsItem(
+            tuplet: dom.Tuplet(
+              type: dom.StartStop.stop,
+              number: spanner.number,
+            ),
+          ),
+      for (final spanner in _startsAt[event] ?? const <model.Spanner>[])
+        if (spanner is model.Tuplet)
+          dom.NotationsItem(
+            tuplet: dom.Tuplet(
+              type: dom.StartStop.start,
+              number: spanner.number,
+              bracket: switch (spanner.bracket) {
+                true => dom.YesNo.yes,
+                false => dom.YesNo.no,
+                null => null,
+              },
+              showNumber: spanner.showNumber ? null : dom.ShowTuplet.none,
+              placement: spanner.placement == model.Placement.below
+                  ? dom.AboveBelow.below
+                  : null,
+              // The figures, where they are not those of the notes under the
+              // bracket: the inner bracket of a triplet inside a triplet
+              // reads 3 over notes that are each a ninth.
+              tupletActual: spanner.actualNotes == ratio.actualNotes
+                  ? null
+                  : dom.TupletPortion(
+                      tupletNumber: dom.TupletNumber(
+                        value: spanner.actualNotes,
+                      ),
+                    ),
+              tupletNormal: spanner.normalNotes == ratio.normalNotes
+                  ? null
+                  : dom.TupletPortion(
+                      tupletNumber: dom.TupletNumber(
+                        value: spanner.normalNotes,
+                      ),
+                    ),
+            ),
+          ),
+    ];
+  }
+
+  /// How one note is played: the string and fret a tablature staff is written
+  /// from, the fingers, whether it is a harmonic, how its string is bent, and
+  /// the hammer-ons and pull-offs that end and begin on it. On the first note
+  /// of a chord, also what the chord as a whole is told to do: the bow, the
+  /// tongue, the mute.
+  dom.Technical? _writeTechnical(
+    model.Chord chord,
+    model.Note note, {
+    required bool isFirstOfChord,
+  }) {
+    final hole = note.hole;
+    final arrow = note.arrow;
+    final handbell = note.handbell;
+    final harmonMute = note.harmonMute;
+    final tap = note.tap;
+    final otherTechnical = note.otherTechnical;
     final items = [
       if (note.harmonic != null)
         dom.TechnicalItem(
@@ -953,8 +1213,162 @@ class _PartWriter {
         dom.TechnicalItem(string: dom.StringElement(value: note.string!)),
       if (note.fret != null)
         dom.TechnicalItem(fret: dom.Fret(value: note.fret!)),
+      ..._writeHammerOnsAndPullOffs(chord, note),
+      for (final bend in note.bends)
+        dom.TechnicalItem(
+          bend: dom.Bend(
+            bendAlter: bend.semitones,
+            preBend: bend.preBend ? dom.Empty() : null,
+            release: bend.release ? dom.Release() : null,
+            withBar: switch (bend.withBar) {
+              final words? => dom.PlacementText(value: words),
+              null => null,
+            },
+            shape: switch (bend.shape) {
+              model.BendShape.angled => dom.BendShape.angled,
+              model.BendShape.curved => dom.BendShape.curved,
+              null => null,
+            },
+          ),
+        ),
+      if (hole != null)
+        dom.TechnicalItem(
+          hole: dom.Hole(
+            holeType: hole.type,
+            holeClosed: dom.HoleClosed(
+              value: switch (hole.openness) {
+                model.Openness.closed => dom.HoleClosedValue.yes,
+                model.Openness.open => dom.HoleClosedValue.no,
+                model.Openness.half => dom.HoleClosedValue.half,
+              },
+              location: switch (hole.closedHalf) {
+                model.ClosedHalf.right => dom.HoleClosedLocation.right,
+                model.ClosedHalf.bottom => dom.HoleClosedLocation.bottom,
+                model.ClosedHalf.left => dom.HoleClosedLocation.left,
+                model.ClosedHalf.top => dom.HoleClosedLocation.top,
+                null => null,
+              },
+            ),
+            holeShape: hole.shape,
+          ),
+        ),
+      if (arrow != null) dom.TechnicalItem(arrow: _arrow(arrow)),
+      if (handbell != null)
+        dom.TechnicalItem(
+          handbell: dom.Handbell(value: _handbellValue(handbell)),
+        ),
+      if (harmonMute != null)
+        dom.TechnicalItem(
+          harmonMute: dom.HarmonMute(
+            harmonClosed: dom.HarmonClosed(
+              value: switch (harmonMute.openness) {
+                model.Openness.closed => dom.HarmonClosedValue.yes,
+                model.Openness.open => dom.HarmonClosedValue.no,
+                model.Openness.half => dom.HarmonClosedValue.half,
+              },
+              location: switch (harmonMute.closedHalf) {
+                model.ClosedHalf.right => dom.HarmonClosedLocation.right,
+                model.ClosedHalf.bottom => dom.HarmonClosedLocation.bottom,
+                model.ClosedHalf.left => dom.HarmonClosedLocation.left,
+                model.ClosedHalf.top => dom.HarmonClosedLocation.top,
+                null => null,
+              },
+            ),
+          ),
+        ),
+      if (tap != null)
+        dom.TechnicalItem(
+          tap: dom.Tap(
+            value: tap.text,
+            hand: switch (tap.hand) {
+              model.Hand.left => dom.TapHand.left,
+              model.Hand.right => dom.TapHand.right,
+              null => null,
+            },
+          ),
+        ),
+      if (otherTechnical != null)
+        dom.TechnicalItem(
+          otherTechnical: dom.OtherPlacementText(
+            value: otherTechnical.text,
+            smufl: otherTechnical.smuflGlyph,
+          ),
+        ),
+      if (isFirstOfChord)
+        for (final technical in chord.technicals)
+          // A tap and a technique without a name are written by the notes
+          // they are on, where a note says what is printed for them. A chord
+          // that only names them, as one built in code may, has them written
+          // here without it.
+          if (!(technical == model.Technical.tap &&
+                  chord.notes.any((note) => note.tap != null)) &&
+              !(technical == model.Technical.otherTechnical &&
+                  chord.notes.any((note) => note.otherTechnical != null)))
+            ?_technicalItem(technical),
     ];
     return items.isEmpty ? null : dom.Technical(items: items);
+  }
+
+  /// The `<hammer-on>` and `<pull-off>` elements of the ones that end and
+  /// that begin on [note].
+  ///
+  /// The endings first, as with slurs: a note in the middle of a run ends
+  /// one and begins the next.
+  List<dom.TechnicalItem> _writeHammerOnsAndPullOffs(
+    model.Chord chord,
+    model.Note note,
+  ) {
+    final items = <dom.TechnicalItem>[];
+    for (final spanner in _endsAt[chord] ?? const <model.Spanner>[]) {
+      if (spanner
+          case model.HammerOn(:final endNoteIndex) ||
+              model.PullOff(:final endNoteIndex)
+          when identical(chord.notes.elementAtOrNull(endNoteIndex), note)) {
+        final element = dom.HammerOnPullOff(
+          value: '',
+          type: dom.StartStop.stop,
+          number: spanner.number,
+        );
+        items.add(
+          spanner is model.PullOff
+              ? dom.TechnicalItem(pullOff: element)
+              : dom.TechnicalItem(hammerOn: element),
+        );
+      }
+    }
+    for (final spanner in _startsAt[chord] ?? const <model.Spanner>[]) {
+      if (spanner
+          case model.HammerOn(
+                :final startNoteIndex,
+                :final text,
+                :final placement,
+              ) ||
+              model.PullOff(
+                :final startNoteIndex,
+                :final text,
+                :final placement,
+              )
+          when identical(chord.notes.elementAtOrNull(startNoteIndex), note)) {
+        final element = dom.HammerOnPullOff(
+          // What is written over it, or nothing where that is left to
+          // whoever draws it.
+          value: text ?? '',
+          type: dom.StartStop.start,
+          number: spanner.number,
+          placement: switch (placement) {
+            model.Placement.above => dom.AboveBelow.above,
+            model.Placement.below => dom.AboveBelow.below,
+            null => null,
+          },
+        );
+        items.add(
+          spanner is model.PullOff
+              ? dom.TechnicalItem(pullOff: element)
+              : dom.TechnicalItem(hammerOn: element),
+        );
+      }
+    }
+    return items;
   }
 
   dom.Lyric _writeLyric(model.Lyric lyric) => dom.Lyric(
@@ -964,15 +1378,24 @@ class _PartWriter {
         ? dom.AboveBelow.above
         : dom.AboveBelow.below,
     items: [
-      dom.LyricItem(
-        syllabic: switch (lyric.syllabic) {
-          model.Syllabic.single => dom.Syllabic.single,
-          model.Syllabic.begin => dom.Syllabic.begin,
-          model.Syllabic.end => dom.Syllabic.end,
-          model.Syllabic.middle => dom.Syllabic.middle,
-        },
-      ),
+      dom.LyricItem(syllabic: _syllabicValue(lyric.syllabic)),
       dom.LyricItem(text: dom.TextElementData(value: lyric.text)),
+      // The syllables that share the note, each after the sign that joins
+      // it to the one before. That sign is kept by the syllable it follows,
+      // and is written empty where the choice of it is left open.
+      for (final (index, syllable) in lyric.joinedSyllables.indexed) ...[
+        dom.LyricItem(
+          elision: dom.Elision(
+            value:
+                (index == 0
+                    ? lyric.elision
+                    : lyric.joinedSyllables[index - 1].elision) ??
+                '',
+          ),
+        ),
+        dom.LyricItem(syllabic: _syllabicValue(syllable.syllabic)),
+        dom.LyricItem(text: dom.TextElementData(value: syllable.text)),
+      ],
       if (lyric.extend) dom.LyricItem(extend: dom.Extend()),
     ],
   );
@@ -1011,28 +1434,48 @@ class _PartWriter {
           ),
         ),
       if (offset != null) dom.HarmonyItem(offset: offset),
+      dom.HarmonyItem(staff: harmony.staff),
     ],
   );
 
   // ------------------------------------------------------------- directions
 
-  dom.Direction _writeDirection(
+  /// Writes [direction], or nothing where there is nothing of it to write.
+  ///
+  /// A `<direction>` has to say at least one thing, and what the model has
+  /// no name for it cannot say again. Of a direction made up only of such
+  /// things, the playback it carried is still written, as the `<sound>` a
+  /// file puts between the notes; without that there is nothing left.
+  dom.MusicDataItem? _writeDirection(
     model.Direction direction, {
     required dom.Offset? offset,
-  }) => dom.Direction(
-    offset: offset,
-    placement: direction.placement == model.Placement.above
-        ? dom.AboveBelow.above
-        : dom.AboveBelow.below,
-    voice: '${direction.voice}',
-    staff: direction.staff,
-    directionType: [
+  }) {
+    final types = [
       for (final type in direction.types)
         if (_writeDirectionType(type) case final item?)
           dom.DirectionType(items: [item]),
-    ],
-    sound: direction.sound == null ? null : _writeSound(direction.sound!),
-  );
+    ];
+    final sound = direction.sound == null
+        ? null
+        : _writeSound(direction.sound!);
+    if (types.isEmpty) {
+      if (sound == null) return null;
+      if (offset != null) sound.items.add(dom.SoundItem(offset: offset));
+      return dom.MusicDataItem(sound: sound);
+    }
+    return dom.MusicDataItem(
+      direction: dom.Direction(
+        offset: offset,
+        placement: direction.placement == model.Placement.above
+            ? dom.AboveBelow.above
+            : dom.AboveBelow.below,
+        voice: '${direction.voice}',
+        staff: direction.staff,
+        directionType: types,
+        sound: sound,
+      ),
+    );
+  }
 
   dom.DirectionTypeItem? _writeDirectionType(model.DirectionType type) {
     switch (type) {
@@ -1050,7 +1493,12 @@ class _PartWriter {
         );
       case final model.WordsDirection words:
         return dom.DirectionTypeItem(
-          words: dom.FormattedTextId(value: words.text),
+          words: dom.FormattedTextId(
+            value: words.text,
+            fontStyle: dom.FontStyle.parse(words.fontStyle),
+            fontWeight: dom.FontWeight.parse(words.fontWeight),
+            fontSize: words.fontSize == null ? null : _number(words.fontSize!),
+          ),
         );
       case final model.WedgeDirection wedge:
         return dom.DirectionTypeItem(
@@ -1066,13 +1514,12 @@ class _PartWriter {
           ),
         );
       case final model.MetronomeDirection metronome:
-        final beatUnit = dom.NoteTypeValue.parse(metronome.beatUnit);
-        if (beatUnit == null) return null;
+        final secondBeatUnit = metronome.secondBeatUnit;
         return dom.DirectionTypeItem(
           metronome: dom.Metronome(
             parentheses: metronome.parentheses ? dom.YesNo.yes : null,
             items: [
-              dom.MetronomeItem(beatUnit: beatUnit),
+              dom.MetronomeItem(beatUnit: _noteTypeValue(metronome.beatUnit)),
               for (var i = 0; i < metronome.beatUnitDots; i++)
                 dom.MetronomeItem(beatUnitDot: dom.Empty()),
               if (metronome.perMinute != null)
@@ -1081,11 +1528,11 @@ class _PartWriter {
                     value: _number(metronome.perMinute!),
                   ),
                 ),
-              if (metronome.secondBeatUnit != null &&
-                  dom.NoteTypeValue.parse(metronome.secondBeatUnit) != null)
-                dom.MetronomeItem(
-                  beatUnit: dom.NoteTypeValue.parse(metronome.secondBeatUnit),
-                ),
+              if (secondBeatUnit != null) ...[
+                dom.MetronomeItem(beatUnit: _noteTypeValue(secondBeatUnit)),
+                for (var i = 0; i < metronome.secondBeatUnitDots; i++)
+                  dom.MetronomeItem(beatUnitDot: dom.Empty()),
+              ],
             ],
           ),
         );
@@ -1116,12 +1563,16 @@ class _PartWriter {
               model.PedalType.resume => dom.PedalType.resume,
             },
             line: pedal.line ? dom.YesNo.yes : null,
-            sign: pedal.sign ? dom.YesNo.yes : null,
+            // Said either way: left out, it is read as a sign that is there.
+            sign: pedal.sign ? dom.YesNo.yes : dom.YesNo.no,
           ),
         );
       case final model.RehearsalDirection rehearsal:
         return dom.DirectionTypeItem(
-          rehearsal: dom.FormattedTextId(value: rehearsal.text),
+          rehearsal: dom.FormattedTextId(
+            value: rehearsal.text,
+            enclosure: dom.EnclosureShape.parse(rehearsal.enclosure),
+          ),
         );
       case model.SegnoDirection():
         return dom.DirectionTypeItem(segno: dom.Segno());
@@ -1210,6 +1661,7 @@ class _VoiceGroup {
     this.voice,
   );
 
+  /// The staff the line begins on, which is what the lines are ordered by.
   final int staff;
   final int voice;
   final List<model.MusicalEvent> events = [];
@@ -1279,6 +1731,145 @@ dom.FermataShape _fermataShape(model.FermataShape shape) => switch (shape) {
   model.FermataShape.halfCurve => dom.FermataShape.halfCurve,
   model.FermataShape.curlew => dom.FermataShape.curlew,
 };
+
+dom.Fermata _fermata(model.Fermata fermata) => dom.Fermata(
+  value: _fermataShape(fermata.shape),
+  type: fermata.placement == model.Placement.below
+      ? dom.UprightInverted.inverted
+      : dom.UprightInverted.upright,
+);
+
+/// The element for a technique a chord is told to use, or nothing for one
+/// that is not written from the chord.
+///
+/// Five are kept on the notehead with what they say (which finger, which
+/// string) and are written from there. Seven more need a value the model does
+/// not keep, having only that there was one: where a hammer-on begins and
+/// ends, how far a string is bent, which hole is covered. Written without
+/// it, they would say something the source never did.
+dom.Syllabic _syllabicValue(model.Syllabic syllabic) => switch (syllabic) {
+  model.Syllabic.single => dom.Syllabic.single,
+  model.Syllabic.begin => dom.Syllabic.begin,
+  model.Syllabic.end => dom.Syllabic.end,
+  model.Syllabic.middle => dom.Syllabic.middle,
+};
+
+dom.Arrow _arrow(model.Arrow arrow) => dom.Arrow(
+  arrowDirection: switch (arrow.direction) {
+    model.ArrowDirection.left => dom.ArrowDirection.left,
+    model.ArrowDirection.up => dom.ArrowDirection.up,
+    model.ArrowDirection.right => dom.ArrowDirection.right,
+    model.ArrowDirection.down => dom.ArrowDirection.down,
+    model.ArrowDirection.northwest => dom.ArrowDirection.northwest,
+    model.ArrowDirection.northeast => dom.ArrowDirection.northeast,
+    model.ArrowDirection.southeast => dom.ArrowDirection.southeast,
+    model.ArrowDirection.southwest => dom.ArrowDirection.southwest,
+    model.ArrowDirection.leftRight => dom.ArrowDirection.leftRight,
+    model.ArrowDirection.upDown => dom.ArrowDirection.upDown,
+    model.ArrowDirection.northwestSoutheast =>
+      dom.ArrowDirection.northwestSoutheast,
+    model.ArrowDirection.northeastSouthwest =>
+      dom.ArrowDirection.northeastSouthwest,
+    model.ArrowDirection.other => dom.ArrowDirection.other,
+    null => null,
+  },
+  arrowStyle: switch (arrow.style) {
+    model.ArrowStyle.single => dom.ArrowStyle.single,
+    model.ArrowStyle.double => dom.ArrowStyle.doubleValue,
+    model.ArrowStyle.filled => dom.ArrowStyle.filled,
+    model.ArrowStyle.hollow => dom.ArrowStyle.hollow,
+    model.ArrowStyle.paired => dom.ArrowStyle.paired,
+    model.ArrowStyle.combined => dom.ArrowStyle.combined,
+    model.ArrowStyle.other => dom.ArrowStyle.other,
+    null => null,
+  },
+  arrowhead: arrow.headOnly ? dom.Empty() : null,
+  circularArrow: switch (arrow.rotation) {
+    model.ArrowRotation.clockwise => dom.CircularArrow.clockwise,
+    model.ArrowRotation.anticlockwise => dom.CircularArrow.anticlockwise,
+    null => null,
+  },
+  smufl: arrow.smuflGlyph,
+);
+
+dom.HandbellValue _handbellValue(
+  model.HandbellTechnique technique,
+) => switch (technique) {
+  model.HandbellTechnique.belltree => dom.HandbellValue.belltree,
+  model.HandbellTechnique.damp => dom.HandbellValue.damp,
+  model.HandbellTechnique.echo => dom.HandbellValue.echo,
+  model.HandbellTechnique.gyro => dom.HandbellValue.gyro,
+  model.HandbellTechnique.handMartellato => dom.HandbellValue.handMartellato,
+  model.HandbellTechnique.malletLift => dom.HandbellValue.malletLift,
+  model.HandbellTechnique.malletTable => dom.HandbellValue.malletTable,
+  model.HandbellTechnique.martellato => dom.HandbellValue.martellato,
+  model.HandbellTechnique.martellatoLift => dom.HandbellValue.martellatoLift,
+  model.HandbellTechnique.mutedMartellato => dom.HandbellValue.mutedMartellato,
+  model.HandbellTechnique.pluckLift => dom.HandbellValue.pluckLift,
+  model.HandbellTechnique.swing => dom.HandbellValue.swing,
+};
+
+/// The element for what is said of a chord as a whole, or null for what is
+/// written elsewhere: by the note it is on, with the finger, the string or
+/// the value that comes with it, or as the two ends of a hammer-on.
+dom.TechnicalItem? _technicalItem(model.Technical technical) =>
+    switch (technical) {
+      model.Technical.harmonic ||
+      model.Technical.fingering ||
+      model.Technical.pluck ||
+      model.Technical.fret ||
+      model.Technical.string => null,
+      model.Technical.hammerOn ||
+      model.Technical.pullOff ||
+      model.Technical.bend ||
+      model.Technical.hole ||
+      model.Technical.arrow ||
+      model.Technical.handbell ||
+      model.Technical.harmonMute => null,
+      model.Technical.upBow => dom.TechnicalItem(upBow: dom.EmptyPlacement()),
+      model.Technical.downBow => dom.TechnicalItem(
+        downBow: dom.EmptyPlacement(),
+      ),
+      model.Technical.openString => dom.TechnicalItem(
+        openString: dom.EmptyPlacement(),
+      ),
+      model.Technical.thumbPosition => dom.TechnicalItem(
+        thumbPosition: dom.EmptyPlacement(),
+      ),
+      model.Technical.doubleTongue => dom.TechnicalItem(
+        doubleTongue: dom.EmptyPlacement(),
+      ),
+      model.Technical.tripleTongue => dom.TechnicalItem(
+        tripleTongue: dom.EmptyPlacement(),
+      ),
+      model.Technical.stopped => dom.TechnicalItem(
+        stopped: dom.EmptyPlacementSmufl(),
+      ),
+      model.Technical.snapPizzicato => dom.TechnicalItem(
+        snapPizzicato: dom.EmptyPlacement(),
+      ),
+      model.Technical.tap => dom.TechnicalItem(tap: dom.Tap(value: '')),
+      model.Technical.heel => dom.TechnicalItem(heel: dom.HeelToe()),
+      model.Technical.toe => dom.TechnicalItem(toe: dom.HeelToe()),
+      model.Technical.fingernails => dom.TechnicalItem(
+        fingernails: dom.EmptyPlacement(),
+      ),
+      model.Technical.brassBend => dom.TechnicalItem(
+        brassBend: dom.EmptyPlacement(),
+      ),
+      model.Technical.flip => dom.TechnicalItem(flip: dom.EmptyPlacement()),
+      model.Technical.smear => dom.TechnicalItem(smear: dom.EmptyPlacement()),
+      model.Technical.open => dom.TechnicalItem(
+        open: dom.EmptyPlacementSmufl(),
+      ),
+      model.Technical.halfMuted => dom.TechnicalItem(
+        halfMuted: dom.EmptyPlacementSmufl(),
+      ),
+      model.Technical.golpe => dom.TechnicalItem(golpe: dom.EmptyPlacement()),
+      model.Technical.otherTechnical => dom.TechnicalItem(
+        otherTechnical: dom.OtherPlacementText(value: ''),
+      ),
+    };
 
 dom.ArticulationsItem _articulationItem(model.Articulation articulation) =>
     switch (articulation) {
@@ -1360,7 +1951,6 @@ dom.OrnamentsItem _ornamentItem(model.Ornament ornament) => switch (ornament) {
   model.Ornament.schleifer => dom.OrnamentsItem(
     schleifer: dom.EmptyPlacement(),
   ),
-  model.Ornament.tremolo => dom.OrnamentsItem(tremolo: dom.Tremolo(value: 3)),
   model.Ornament.haydn => dom.OrnamentsItem(haydn: dom.EmptyTrillSound()),
   model.Ornament.otherOrnament => dom.OrnamentsItem(
     otherOrnament: dom.OtherPlacementText(value: ''),

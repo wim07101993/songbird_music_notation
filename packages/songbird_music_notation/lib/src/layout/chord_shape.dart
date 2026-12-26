@@ -18,15 +18,32 @@ class ChordShape {
   });
 
   /// Works out where the noteheads of [chord] go, read in [clef] on a staff of
-  /// [lineCount] lines.
+  /// [lineCount] lines. [measure] is the measure the chord is in.
+  ///
+  /// A grace note takes the stem of the note it decorates, so that the little
+  /// note and the note it leads into point the same way. A file writes grace
+  /// notes stem-up as a matter of course; above a down-stemmed chord that
+  /// leaves the stem and its flags towering over the note they belong to.
   factory ChordShape.of(
     Chord chord,
+    Measure measure,
     Clef clef, {
     required int lineCount,
-    StemDirection? forced,
   }) {
     final notes = chord.sortedNotes;
-    final direction = forced ?? _directionOf(chord, clef, lineCount);
+    var direction = _directionOf(chord, clef, lineCount);
+    if (chord.isGrace) {
+      for (final event in measure.events) {
+        if (event is! Chord || event.isGrace) continue;
+        if (event.staff != chord.staff ||
+            event.voice != chord.voice ||
+            event.position != chord.position) {
+          continue;
+        }
+        direction = _directionOf(event, clef, lineCount);
+        break;
+      }
+    }
     return ChordShape._(
       notes: notes,
       direction: direction,
@@ -63,6 +80,27 @@ class ChordShape {
   /// The same to the right, under an up stem.
   bool get reachesRight => stemUp && shifted.contains(true);
 
+  /// Whether [chord] moves aside for another voice that sounds with it on its
+  /// staff in [measure], read in [clef] on a staff of [lineCount] lines.
+  static bool stepsAsideIn(
+    Chord chord,
+    Measure measure,
+    Clef clef, {
+    required int lineCount,
+  }) {
+    for (final event in measure.events) {
+      if (event is! Chord || identical(event, chord)) continue;
+      if (event.staff != chord.staff || event.voice == chord.voice) continue;
+      if (event.position != chord.position) continue;
+      if (event.isGrace != chord.isGrace) continue;
+      if (!event.isPrinted) continue;
+      if (_stepsAsideFrom(chord, event, clef, lineCount: lineCount)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Whether [chord] moves aside for [other], sounding at the same moment in
   /// another voice of the same staff.
   ///
@@ -81,7 +119,7 @@ class ChordShape {
   /// a half note against a quarter, a dotted note against a plain one — still
   /// has to be written as two, and so has one of whole notes: it is the two
   /// stems that say one head is two voices, and a whole note has none.
-  static bool stepsAsideFrom(
+  static bool _stepsAsideFrom(
     Chord chord,
     Chord other,
     Clef clef, {
@@ -106,6 +144,8 @@ class ChordShape {
         chord.rhythm.dots == other.rhythm.dots &&
         chord.isCueSized == other.isCueSized &&
         type.hasStem &&
+        chord.printStem &&
+        other.printStem &&
         myStem != theirStem;
 
     var touching = false;

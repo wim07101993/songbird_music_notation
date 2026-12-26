@@ -75,4 +75,72 @@ void main() {
       );
     });
   });
+
+  group('the stems of the one voice to be seen on a staff', () {
+    Chord quarter(int beat, String pitch, {int voice = 1}) => Chord(
+      position: Fraction(beat, 4),
+      rhythm: const RhythmicDuration(NoteType.quarter),
+      notes: [Note(pitch: Pitch.parse(pitch))],
+      voice: voice,
+    );
+
+    List<StemDirection> stemsOfVoice(Measure measure, int voice) {
+      Beaming.applyStemDirections(measure, clef: Clef.treble, staff: 1);
+      return [
+        for (final chord in measure.events.whereType<Chord>())
+          if (chord.voice == voice) chord.stem,
+      ];
+    }
+
+    test('point away from the middle line', () {
+      final measure = Measure(
+        number: '1',
+        events: [quarter(0, 'D5', voice: 5), quarter(1, 'E4', voice: 5)],
+      );
+      expect(stemsOfVoice(measure, 5), [StemDirection.down, StemDirection.up]);
+    });
+
+    test('are not turned by a direction that was given another voice', () {
+      // A file gives a direction the voice of the last note read before it,
+      // or none, which is read as the first.
+      final measure = Measure(
+        number: '1',
+        events: [
+          quarter(0, 'D5', voice: 5),
+          quarter(1, 'E4', voice: 5),
+          Direction(
+            position: Fraction.zero,
+            types: const [
+              DynamicsDirection([DynamicMark.p]),
+            ],
+          ),
+          Harmony(position: Fraction.zero, root: const Pitch(Step.c, 4)),
+        ],
+      );
+      expect(stemsOfVoice(measure, 5), [StemDirection.down, StemDirection.up]);
+    });
+
+    test('are not turned by a voice of hidden notes', () {
+      final hidden = quarter(0, 'C4', voice: 2);
+      hidden.notes.single.printObject = false;
+      final measure = Measure(
+        number: '1',
+        events: [quarter(0, 'D5'), quarter(1, 'E4'), hidden],
+      );
+      expect(stemsOfVoice(measure, 1), [StemDirection.down, StemDirection.up]);
+    });
+
+    test('all point up once a second voice is printed under it', () {
+      final measure = Measure(
+        number: '1',
+        events: [
+          quarter(0, 'D5'),
+          quarter(1, 'E4'),
+          quarter(0, 'C4', voice: 2),
+        ],
+      );
+      expect(stemsOfVoice(measure, 1), everyElement(StemDirection.up));
+      expect(stemsOfVoice(measure, 2), everyElement(StemDirection.down));
+    });
+  });
 }

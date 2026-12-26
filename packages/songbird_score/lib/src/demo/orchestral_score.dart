@@ -350,11 +350,15 @@ Score buildOrchestralScore({
   for (final part in score.parts) {
     for (var i = 0; i < part.measures.length; i++) {
       final context = part.contextAtMeasure(i);
-      Beaming.applyTo(part.measures[i], time: context.time);
       for (var staff = 1; staff <= context.staffCount; staff++) {
+        // A staff at a time: beamed all at once, the two hands of the piano
+        // are one line, and a beam begun in one of them is ended in the
+        // other.
+        Beaming.applyTo(part.measures[i], time: context.time, staff: staff);
         Beaming.applyStemDirections(
           part.measures[i],
           clef: context.clefFor(staff),
+          staff: staff,
         );
       }
       AccidentalResolver.applyTo(part.measures[i], context: context);

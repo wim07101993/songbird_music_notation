@@ -78,6 +78,62 @@ class Tie extends Spanner {
   LineStyle lineStyle;
 }
 
+/// A hammer-on: the second of two notes on one string is sounded by a finger
+/// of the stopping hand coming down on it, without the string being struck
+/// again.
+class HammerOn extends Spanner {
+  HammerOn({
+    required super.start,
+    required super.end,
+    required this.startNoteIndex,
+    required this.endNoteIndex,
+    super.number,
+    this.text,
+    this.placement,
+  });
+
+  /// Index into the starting chord's `notes`.
+  final int startNoteIndex;
+
+  /// Index into the ending chord's `notes`.
+  final int endNoteIndex;
+
+  /// What is written over it, `H` as a rule. Null where the file leaves
+  /// that to whoever draws it.
+  String? text;
+
+  /// Which side of the notes the file asked for, if it asked.
+  Placement? placement;
+}
+
+/// A pull-off: the second of two notes on one string is sounded by a finger
+/// of the stopping hand letting go of the first, without the string being
+/// struck again.
+class PullOff extends Spanner {
+  PullOff({
+    required super.start,
+    required super.end,
+    required this.startNoteIndex,
+    required this.endNoteIndex,
+    super.number,
+    this.text,
+    this.placement,
+  });
+
+  /// Index into the starting chord's `notes`.
+  final int startNoteIndex;
+
+  /// Index into the ending chord's `notes`.
+  final int endNoteIndex;
+
+  /// What is written over it, `P` as a rule. Null where the file leaves
+  /// that to whoever draws it.
+  String? text;
+
+  /// Which side of the notes the file asked for, if it asked.
+  Placement? placement;
+}
+
 /// A bracketed tuplet group.
 class Tuplet extends Spanner {
   Tuplet({

@@ -133,6 +133,10 @@ class SetDurationCommand extends EditCommand {
 
   RhythmicDuration? _previous;
 
+  /// Whether the rest filled its measure before it was given a length of its
+  /// own, which is the other half of how long it was.
+  bool? _previousIsMeasureRest;
+
   @override
   String get label => 'Change duration';
 
@@ -144,6 +148,7 @@ class SetDurationCommand extends EditCommand {
         chord.rhythm = rhythm;
       case final Rest rest:
         _previous ??= rest.rhythm;
+        _previousIsMeasureRest ??= rest.isMeasureRest;
         rest.rhythm = rhythm;
         rest.isMeasureRest = false;
     }
@@ -158,6 +163,7 @@ class SetDurationCommand extends EditCommand {
         chord.rhythm = previous;
       case final Rest rest:
         rest.rhythm = previous;
+        rest.isMeasureRest = _previousIsMeasureRest ?? rest.isMeasureRest;
     }
   }
 }

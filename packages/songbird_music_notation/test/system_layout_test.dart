@@ -320,5 +320,78 @@ void main() {
       );
       expect(layout.systems.length, greaterThan(1));
     });
+
+    test('a measure that asks for a new line or a new page begins one', () {
+      // A page begins with a system, and a file that turns the page says only
+      // that, not that the line is new as well.
+      for (final hint in const [
+        PrintHint(newSystem: true),
+        PrintHint(newPage: true),
+      ]) {
+        final part = Part(id: 'P1', name: 'Horn');
+        for (var i = 0; i < 4; i++) {
+          final measure = Measure(number: '${i + 1}');
+          if (i == 0) {
+            measure.attributes
+              ..time = TimeSignature.simple(4, 4)
+              ..clefs[1] = Clef.treble;
+          }
+          if (i == 2) measure.printHint = hint;
+          measure.add(
+            Chord(
+              position: Fraction.zero,
+              rhythm: const RhythmicDuration(NoteType.whole),
+              notes: [Note(pitch: Pitch.parse('G4'))],
+            ),
+          );
+          part.measures.add(measure);
+        }
+        final layout = LayoutEngine(
+          font: font,
+        ).layout(Score(parts: [part]), width: 200);
+        expect(
+          [for (final system in layout.systems) system.measures.first.index],
+          [0, 2],
+          reason: hint.newPage ? 'a new page' : 'a new line',
+        );
+      }
+    });
+
+    test('a line of one-note measures ends on the margin, not past it', () {
+      // A measure of one note has nothing between its notes to stretch, so
+      // the line is widened between the measures instead. It was widened both
+      // ways at once, by the whole of what was left over each time.
+      final part = Part(id: 'P1', name: 'Horn');
+      for (var i = 0; i < 24; i++) {
+        final measure = Measure(number: '${i + 1}');
+        if (i == 0) {
+          measure.attributes
+            ..time = TimeSignature.simple(3, 4)
+            ..clefs[1] = Clef.treble;
+        }
+        measure.add(
+          Chord(
+            position: Fraction.zero,
+            rhythm: const RhythmicDuration(NoteType.half, dots: 1),
+            notes: [Note(pitch: Pitch.parse('G4'))],
+          ),
+        );
+        part.measures.add(measure);
+      }
+      final style = EngravingStyle.fromFont(font);
+      for (final width in const [100.0, 180.0]) {
+        final layout = LayoutEngine(
+          font: font,
+          style: style,
+        ).layout(Score(parts: [part]), width: width);
+        for (final system in layout.systems) {
+          expect(
+            system.left + system.measures.last.right,
+            lessThan(width - style.pageMargin + 0.05),
+            reason: 'system ${system.index} of a page $width wide',
+          );
+        }
+      }
+    });
   });
 }

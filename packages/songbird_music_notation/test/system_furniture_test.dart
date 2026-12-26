@@ -643,4 +643,113 @@ void main() {
       }
     }
   });
+
+  group('a system that ends before a measure with a barline of its own', () {
+    // Two measures of one whole note, a line each unless they are asked to
+    // share one.
+    ScoreLayout twoMeasures(
+      Barline openingTheSecond, {
+      int staves = 1,
+      int perLine = 1,
+    }) {
+      final part = Part(id: 'P1', name: 'Piano');
+      for (var i = 0; i < 2; i++) {
+        final measure = Measure(number: '${i + 1}');
+        if (i == 0) {
+          measure.attributes
+            ..time = TimeSignature.simple(4, 4)
+            ..staves = staves
+            ..clefs[1] = Clef.treble;
+          if (staves == 2) measure.attributes.clefs[2] = Clef.bass;
+        }
+        for (var staff = 1; staff <= staves; staff++) {
+          measure.add(
+            Chord(
+              position: Fraction.zero,
+              rhythm: const RhythmicDuration(NoteType.whole),
+              staff: staff,
+              notes: [Note(pitch: Pitch.parse(staff == 1 ? 'G4' : 'C3'))],
+            ),
+          );
+        }
+        part.measures.add(measure);
+      }
+      part.measures[1].leftBarline = openingTheSecond;
+      final built = LayoutEngine(
+        font: font,
+        style: EngravingStyle.fromFont(
+          font,
+        ).copyWith(measuresPerSystem: perLine),
+      ).layout(Score(parts: [part]), width: 100);
+      expect(built.systems, hasLength(2 ~/ perLine));
+      return built;
+    }
+
+    List<LineElement> barlinesOf(Iterable<LayoutElement> elements) => [
+      for (final element in elements)
+        if (element is LineElement && element.role == ElementRole.barline)
+          element,
+    ];
+
+    final openingRepeat = Barline(
+      location: BarlineLocation.left,
+      style: BarStyle.heavyLight,
+      repeat: const Repeat(direction: RepeatDirection.forward),
+    );
+    final voltaStart = Barline(
+      location: BarlineLocation.left,
+      ending: const Ending(numbers: [1], type: EndingType.start),
+    );
+
+    for (final (name, opening) in [
+      ('a repeat', openingRepeat),
+      ('a volta', voltaStart),
+    ]) {
+      test('still ends in a barline when that measure opens with $name', () {
+        // A closing barline gives way to the one that opens the measure after
+        // it, and it gave way to one on the next line as well.
+        final first = twoMeasures(opening).systems.first;
+        final closing = barlinesOf(first.staves.single.elements);
+        expect(closing, hasLength(1));
+        expect(
+          closing.single.from.dx,
+          closeTo(first.measures.single.right, 0.2),
+        );
+      });
+    }
+
+    test('does not have the plain barline of a volta '
+        'drawn at the head of the next', () {
+      // It is there to hang the bracket on. With no measure before it on its
+      // line it has nothing to divide, and it was drawn in front of the clef.
+      final second = twoMeasures(voltaStart).systems.last;
+      final slot = second.measures.single;
+      final beforeTheMusic = barlinesOf(
+        second.staves.single.elements,
+      ).where((stroke) => stroke.from.dx < slot.musicLeft);
+      expect(beforeTheMusic, isEmpty);
+    });
+
+    test('has the same barlines between its staves as on them', () {
+      List<String> placesOf(Iterable<LayoutElement> elements) => [
+        for (final stroke in barlinesOf(elements))
+          // Leaving out the line down the left of the system, which is the
+          // system's and not a measure's.
+          if (stroke.from.dx > 0.01) stroke.from.dx.toStringAsFixed(3),
+      ]..sort();
+
+      for (final opening in [openingRepeat, voltaStart]) {
+        // On two lines, and on one, where the volta's plain barline gives way
+        // to the one before it and a stroke was still drawn across the gap.
+        for (final perLine in [1, 2]) {
+          final built = twoMeasures(opening, staves: 2, perLine: perLine);
+          for (final system in built.systems) {
+            final between = placesOf(system.elements);
+            expect(between, placesOf(system.staves[0].elements));
+            expect(between, placesOf(system.staves[1].elements));
+          }
+        }
+      }
+    });
+  });
 }

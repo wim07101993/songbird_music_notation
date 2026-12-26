@@ -89,9 +89,13 @@ void main() {
     final shortTime = _timeOf(() => engine.layout(short, width: 250));
     final longTime = _timeOf(() => engine.layout(long, width: 250));
 
+    // Twice what the music grew by, which is as far from the eight of a
+    // layout that keeps pace as that is from the sixty-four of one that does
+    // not, counted in doublings. Held to ten, the test failed on a machine
+    // that was busy with something else for a moment.
     expect(
       longTime / shortTime,
-      lessThan(10),
+      lessThan(16),
       reason:
           'eight times the music took ${(longTime / shortTime).toStringAsFixed(1)} '
           'times as long: ${shortTime ~/ 1000}ms for 128 measures, '

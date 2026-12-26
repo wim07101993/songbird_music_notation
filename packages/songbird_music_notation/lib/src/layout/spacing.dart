@@ -6,7 +6,7 @@ import 'package:songbird_music_notation/src/layout/chord_symbol.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/font_metrics.dart';
 import 'package:songbird_music_notation/src/layout/glyphs.dart';
-import 'package:songbird_music_notation/src/layout/layout_elements.dart';
+import 'package:songbird_music_notation/src/layout/written_lyric.dart';
 import 'package:songbird_score/songbird_score.dart';
 
 /// One vertical slice of a measure: everything that starts at the same moment,
@@ -243,10 +243,18 @@ class SpacingEngine {
     for (final part in score.parts) {
       if (index >= part.measures.length) continue;
       final measure = part.measures[index];
+      // Where the notes and rests end, asked of them alone: the symbols are
+      // written at moments of their own, and counted in, the last one of a
+      // measure that holds nothing else was always the one past the end.
+      final played = measure.timedEvents;
+      var playedUntil = Fraction.zero;
+      for (final event in played) {
+        if (event.endPosition > playedUntil) playedUntil = event.endPosition;
+      }
       for (final harmony in measure.events.whereType<Harmony>()) {
         // One written after the last note has nothing sounding under it, and
         // stays with that note.
-        if (harmony.position >= measure.writtenDuration) continue;
+        if (played.isNotEmpty && harmony.position >= playedUntil) continue;
         columns.putIfAbsent(
           harmony.position,
           () => SpacingColumn(harmony.position),
@@ -442,9 +450,9 @@ class SpacingEngine {
 
   /// How far to the right of a chord's origin its flag reaches, or zero for a
   /// chord that carries no flag.
-  double _flagExtent(Chord chord, Clef clef) {
-    if (chord.isBeamed || chord.rhythm.type.flagCount == 0) return 0;
-    final stemUp = _stemsUp(chord, clef);
+  double _flagExtent(Chord chord, {required bool stemUp}) {
+    if (chord.isBeamed || !chord.printStem) return 0;
+    if (chord.rhythm.type.flagCount == 0) return 0;
     final flag = NotationGlyphs.flag(chord.rhythm.type, stemUp: stemUp);
     if (flag == null) return 0;
     final notehead = NotationGlyphs.notehead(chord.rhythm.type);
@@ -452,48 +460,6 @@ class SpacingEngine {
         ? metrics.stemUpAnchor(notehead).dx
         : metrics.stemDownAnchor(notehead).dx;
     return stemX + metrics.glyphRight(flag);
-  }
-
-  /// Which way a chord's stem points, agreeing with what the staff builder
-  /// will decide.
-  bool _stemsUp(Chord chord, Clef clef) {
-    if (chord.stem == StemDirection.up) return true;
-    if (chord.stem == StemDirection.down) return false;
-    var extreme = 0;
-    var distance = -1;
-    for (final note in chord.notes) {
-      final pitch = note.displayPitch;
-      if (pitch == null) continue;
-      final position = clef.staffPositionOf(pitch);
-      final away = (position - Clef.middleLinePosition).abs();
-      if (away > distance) {
-        distance = away;
-        extreme = position;
-      }
-    }
-    return extreme <= Clef.middleLinePosition;
-  }
-
-  /// How far an event reaches to either side of its column.
-  /// Whether [chord] moves aside for another voice sounding with it.
-  bool _stepsAside(
-    Chord chord,
-    Measure measure,
-    MusicalContext context,
-    Clef clef,
-  ) {
-    final lines = context.detailsFor(chord.staff).staffLines;
-    for (final event in measure.eventsOnStaff(chord.staff)) {
-      if (event is! Chord || identical(event, chord)) continue;
-      if (event.voice == chord.voice) continue;
-      if (event.position != chord.position) continue;
-      if (event.isGrace != chord.isGrace) continue;
-      if (!event.isPrinted) continue;
-      if (ChordShape.stepsAsideFrom(chord, event, clef, lineCount: lines)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /// How far [chord] is drawn to the left of the place it stands at: a
@@ -509,6 +475,18 @@ class SpacingEngine {
     DirectionSpans? spans,
   ) => _extentsOf(chord, context, measure, spans).ink;
 
+  /// How much room [grace] takes in the run of grace notes before a note:
+  /// what it has before its notehead, as [inkLeftOf] measures it, the
+  /// notehead, and the air after that.
+  ///
+  /// [spans] are the lines of the chord's part, as for [planMeasure].
+  double graceNoteWidth(
+    Chord grace,
+    MusicalContext context,
+    Measure measure,
+    DirectionSpans? spans,
+  ) => _extentsOf(grace, context, measure, spans).left;
+
   /// Whether [event] asks for room on the page.
   static bool _takesSpace(MusicalEvent event) => switch (event) {
     final Chord chord => chord.takesSpace,
@@ -516,6 +494,7 @@ class SpacingEngine {
     _ => true,
   };
 
+  /// How far [event] reaches to either side of its column.
   _Extents _extentsOf(
     MusicalEvent event,
     MusicalContext context,
@@ -543,31 +522,30 @@ class SpacingEngine {
             : chord.isCueSized
             ? style.cueNoteScale
             : 1.0;
-        // A grace note is drawn before the beat rather than on it, so the
-        // room it needs is to the left: counted as width on the beat it would
-        // be drawn straight through the note it decorates.
-        if (chord.isGrace) {
-          return _Extents(
-            metrics.advanceWidth(glyph) * scale +
-                style.dotGap +
-                style.ledgerLineExtension,
-            0,
-          );
-        }
+        final dotsWidth = chord.rhythm.dots > 0
+            ? style.dotGap +
+                  chord.rhythm.dots *
+                      (metrics.advanceWidth(NotationGlyphs.augmentationDot) +
+                          style.dotSpacing)
+            : 0.0;
+        var right = metrics.advanceWidth(glyph) * scale + dotsWidth;
 
-        var right = metrics.advanceWidth(glyph) * scale;
-        if (chord.rhythm.dots > 0) {
-          right +=
-              style.dotGap +
-              chord.rhythm.dots *
-                  (metrics.advanceWidth(NotationGlyphs.augmentationDot) +
-                      style.dotSpacing);
-        }
+        final shape = ChordShape.of(
+          chord,
+          measure,
+          clef,
+          lineCount: context.detailsFor(chord.staff).staffLines,
+        );
 
         // A flag hangs off the side of the stem and reaches further than the
         // notehead does. Leaving it out is what lets an eighth note's flag
-        // fall across the barline after it.
-        right = math.max(right, _flagExtent(chord, clef) * scale);
+        // fall across the barline after it. Which side that is, is asked of
+        // the shape the chord is drawn in: a second answer to it here was a
+        // different one on every staff that has not five lines.
+        right = math.max(
+          right,
+          _flagExtent(chord, stemUp: shape.stemUp) * scale,
+        );
 
         var left = 0.0;
 
@@ -576,14 +554,12 @@ class SpacingEngine {
         // Widening the column to hold the text is what keeps a vocal line
         // readable.
         for (final lyric in chord.lyrics) {
-          if (lyric.text.isEmpty) continue;
-          final width = metrics
-              .measureText(
-                lyric.text,
-                fontSize: style.lyricFontSize,
-                role: ElementRole.lyric,
-              )
-              .width;
+          if (lyric.text.isEmpty && lyric.joinedSyllables.isEmpty) continue;
+          final width = WrittenLyric.of(
+            lyric,
+            style: style,
+            metrics: metrics,
+          ).width;
           final overhang = (width - right) / 2;
           if (overhang > 0) {
             left = math.max(left, overhang);
@@ -595,16 +571,14 @@ class SpacingEngine {
         // one side of where the chord itself stands. Left out of the
         // reservation it reaches into the measure's own leading, and at the
         // head of a system that is the clef.
-        final shape = ChordShape.of(
-          chord,
-          clef,
-          lineCount: context.detailsFor(chord.staff).staffLines,
-        );
         final headWidth = metrics.advanceWidth(glyph) * scale;
         // A second drawn across the stem puts a notehead a whole head left of
         // where the chord stands, and the accidentals go left of that again.
         var reach = shape.reachesLeft ? headWidth : 0.0;
-        if (shape.reachesRight) right = math.max(right, headWidth * 2);
+        // To the right of the stem it is the dots that go past it.
+        if (shape.reachesRight) {
+          right = math.max(right, headWidth * 2 + dotsWidth);
+        }
 
         // A notehead in parentheses is wider by one on each side, and the
         // accidentals and the dots stand outside them.
@@ -622,7 +596,12 @@ class SpacingEngine {
 
         // And a voice that steps out of another's way needs the room it steps
         // into, or it is drawn back over the note before it.
-        final aside = _stepsAside(chord, measure, context, clef);
+        final aside = ChordShape.stepsAsideIn(
+          chord,
+          measure,
+          clef,
+          lineCount: context.detailsFor(chord.staff).staffLines,
+        );
         if (aside) left += headWidth;
 
         // A chord to be spread carries a wavy line down its left side.
@@ -665,8 +644,9 @@ class SpacingEngine {
           }
         }
         // The line of a spread chord stands before the accidentals, so the
-        // room for the one is on top of the room for the others.
-        left = math.max(left, ink + spread);
+        // room for the one is on top of the room for the others. And a chord
+        // that has stepped aside has taken its accidentals with it.
+        left = math.max(left, ink + (aside ? headWidth : 0) + spread);
         // All of it that is drawn, which a syllable hanging out under the
         // note is not: a grace note may stand over that.
         var drawn = math.max(reach, ink) + (aside ? headWidth : 0) + spread;
@@ -729,6 +709,20 @@ class SpacingEngine {
             }
             drawn = math.max(drawn, withFingering);
           }
+        }
+        // A grace note is drawn before the beat rather than on it, so the
+        // room it needs is to the left: counted as width on the beat it would
+        // be drawn straight through the note it decorates. It is the room of
+        // what the grace note has before it, its notehead and the air after
+        // that, which reaches as far as a ledger line does: a grace note
+        // above the staff and the chord it decorates both carry them, and
+        // set a notehead apart the two sets read as a single line.
+        if (chord.isGrace) {
+          return _Extents(
+            drawn + headWidth + style.dotGap + style.ledgerLineExtension,
+            0,
+            ink: drawn,
+          );
         }
         return _Extents(left, right, fingering: fingering, ink: drawn);
       case final Rest rest:

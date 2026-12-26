@@ -141,7 +141,14 @@ class Beaming {
     final staffEvents = measure.eventsInOrder.where(
       (event) => staff == null || event.staff == staff,
     );
-    final voices = staffEvents.map((e) => e.voice).toSet().toList()..sort();
+    // Only what is printed makes a second line to turn stems away from: see
+    // [Measure.printedVoicesOn].
+    final voices = staff != null
+        ? measure.printedVoicesOn(staff)
+        : ({
+            for (final event in measure.events)
+              ...measure.printedVoicesOn(event.staff),
+          }.toList()..sort());
 
     for (final voice in voices) {
       final chords = staffEvents

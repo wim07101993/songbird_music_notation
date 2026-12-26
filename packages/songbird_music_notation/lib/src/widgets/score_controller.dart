@@ -75,6 +75,10 @@ class ScoreController extends ChangeNotifier {
   double? _layoutWidth;
   LayoutEngine? _engine;
 
+  /// The score as [_engine] measured it, which holds at any width: kept so
+  /// that a new width only has the score broken into lines again.
+  MeasuredScore? _measured;
+
   /// Parts the reader has hidden, by id.
   ///
   /// Held as ids rather than as [Part]s so that a filter survives the score
@@ -213,7 +217,9 @@ class ScoreController extends ChangeNotifier {
   set baseStaffSpace(double value) {
     if (_baseStaffSpace == value) return;
     _baseStaffSpace = value;
-    invalidateLayout();
+    // As with a zoom, only how wide the page is in staff spaces changes.
+    _layout = null;
+    _layoutWidth = null;
     notifyListeners();
   }
 
@@ -234,7 +240,9 @@ class ScoreController extends ChangeNotifier {
     // Zooming changes how many staff spaces fit across the viewport, so the
     // music reflows: fewer, larger measures per line. That is what a reader
     // expects from a continuous view, as opposed to magnifying a fixed page.
-    invalidateLayout();
+    // The score itself is as it was, so what was measured of it is kept.
+    _layout = null;
+    _layoutWidth = null;
     notifyListeners();
   }
 
@@ -391,12 +399,22 @@ class ScoreController extends ChangeNotifier {
   String? get redoLabel => _editor.redoLabel;
 
   /// Applies [command] and records it for undo.
-  void execute(EditCommand command, {bool merge = false}) =>
-      _editor.execute(command, merge: merge);
+  void execute(EditCommand command, {bool merge = false}) {
+    _editor.execute(command, merge: merge);
+    // At once, and not only when the editor's announcement arrives: a layout
+    // asked for before then is of the score as it is now.
+    invalidateLayout();
+  }
 
-  void undo() => _editor.undo();
+  void undo() {
+    _editor.undo();
+    invalidateLayout();
+  }
 
-  void redo() => _editor.redo();
+  void redo() {
+    _editor.redo();
+    invalidateLayout();
+  }
 
   /// Replaces the score, discarding the history and the selection.
   void replaceScore(Score score) {
@@ -406,8 +424,8 @@ class ScoreController extends ChangeNotifier {
     // hide whichever of them happened to share an id with something hidden
     // before.
     _hiddenPartIds.clear();
-    _visibleScore = null;
     _editor.replaceScore(score);
+    invalidateLayout();
   }
 
   // ----------------------------------------------------------------- layout
@@ -420,6 +438,7 @@ class ScoreController extends ChangeNotifier {
     _layout = null;
     _layoutWidth = null;
     _visibleScore = null;
+    _measured = null;
   }
 
   /// How still the width has to be before the deferred engraving happens.
@@ -480,6 +499,16 @@ class ScoreController extends ChangeNotifier {
       return cached;
     }
 
+    // A part read on its own is a different engraving from the score it came
+    // out of, so the score's own system breaks are let go of: kept, they leave
+    // a line of one measure where the full score had a page turn. Settled
+    // before the engine is taken, or the first engraving after a part is
+    // hidden is still made by the engine that follows the breaks.
+    if (_hiddenPartIds.isEmpty != _engineFollowsBreaks) {
+      _engineFollowsBreaks = _hiddenPartIds.isEmpty;
+      _engine = null;
+      _measured = null;
+    }
     final engine = _engine ??= LayoutEngine(
       font: _font,
       style: _style.copyWith(honourSystemBreaks: _engineFollowsBreaks),
@@ -489,15 +518,9 @@ class ScoreController extends ChangeNotifier {
     final drawn = _visibleScore ??= _hiddenPartIds.isEmpty
         ? score
         : score.withParts(visibleParts);
-    // A part read on its own is a different engraving from the score it came
-    // out of, so the score's own system breaks are let go of: kept, they leave
-    // a line of one measure where the full score had a page turn.
-    if (_hiddenPartIds.isEmpty != _engineFollowsBreaks) {
-      _engineFollowsBreaks = _hiddenPartIds.isEmpty;
-      _engine = null;
-    }
     final watch = Stopwatch()..start();
-    final layout = engine.layout(drawn, width: width);
+    final measured = _measured ??= engine.measure(drawn);
+    final layout = engine.layoutMeasured(measured, width: width);
     watch.stop();
     _lastLayoutDuration = watch.elapsed;
     _layout = layout;

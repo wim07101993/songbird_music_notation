@@ -37,6 +37,39 @@ void main() {
     }
   });
 
+  test('a slur over whole notes begins and ends at their noteheads', () {
+    // A whole note has no stem, and where its stem ended was taken to be the
+    // top line of the staff. A slur over two of them low on the staff hung
+    // from up there, three spaces from the notes it joins.
+    const start = '<slur type="start" placement="above"/>';
+    final staff = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E4', type: 'whole', duration: 16, notations: start)}
+</measure>
+<measure number="2">
+  ${noteXml('F4', type: 'whole', duration: 16, notations: '<slur type="stop"/>')}
+</measure>'''),
+          width: 60,
+        )
+        .systems
+        .single
+        .staves
+        .single;
+    final slur = staff.elements.whereType<CurveElement>().singleWhere(
+      (element) => element.role == ElementRole.slur,
+    );
+    final [first, last] = [
+      for (final element in staff.elements)
+        if (element.role == ElementRole.notehead) element.bounds,
+    ];
+    for (final (end, head) in [(slur.start, first), (slur.end, last)]) {
+      expect(end.dy, lessThan(head.top));
+      expect(head.top - end.dy, lessThan(1.5));
+    }
+  });
+
   test('a slur arches over the accidentals it passes, not just the notes', () {
     // The arch was measured against the noteheads under it. A flat stands most
     // of a staff space higher than the note it belongs to, so a slur that
@@ -128,43 +161,43 @@ void main() {
     final system = built.systems.single;
     expect(system.staves, hasLength(2));
 
-    for (final staff in system.staves) {
-      expect(
-        staff.elements.where((element) => element.role == ElementRole.slur),
-        isEmpty,
-        reason: 'staff ${staff.staffNumber} drew half of a slur',
-      );
-    }
-
-    final curve = system.elements.whereType<CurveElement>().singleWhere(
-      (element) => element.role == ElementRole.slur,
+    // By the staff it begins on, which is told where the other ended up.
+    expect(
+      system.elements.where((element) => element.role == ElementRole.slur),
+      isEmpty,
     );
+    StaffLayout staffNumbered(int number) =>
+        system.staves.firstWhere((staff) => staff.staffNumber == number);
+    expect(
+      staffNumbered(1).elements.where(
+        (element) => element.role == ElementRole.slur,
+      ),
+      isEmpty,
+      reason: 'the staff the slur ends on drew it as well',
+    );
+    final curve = staffNumbered(2).elements
+        .whereType<CurveElement>()
+        .singleWhere((element) => element.role == ElementRole.slur);
 
-    // It joins the two notes rather than running to the page edge: each end is
-    // over the notehead it belongs to, on that notehead's own staff.
-    Rect headOn(int number, Chord chord) => system.staves
-        .firstWhere((staff) => staff.staffNumber == number)
-        .elements
+    // It joins the two notes rather than running to the page edge: each end
+    // is at the notehead it belongs to, on that notehead's own staff. Both
+    // are measured from the lines of the lower staff, as the curve is.
+    Rect headOn(int number, Chord chord) => staffNumbered(number).elements
         .firstWhere(
           (element) =>
               element.role == ElementRole.notehead &&
               identical(element.owner, chord),
         )
         .bounds
-        .translate(
-          0,
-          system.staves
-                  .firstWhere((staff) => staff.staffNumber == number)
-                  .pageTop -
-              system.top,
-        );
+        .translate(0, staffNumbered(number).pageTop - staffNumbered(2).pageTop);
 
     final low = headOn(2, bass);
     final high = headOn(1, treble);
     expect(curve.start.dx, closeTo(low.center.dx, 0.6));
     expect(curve.end.dx, closeTo(high.center.dx, 0.6));
-    expect(curve.start.dy, lessThan(low.top));
-    expect(curve.end.dy, greaterThan(high.bottom));
+    // Under both, the side their stems leave free.
+    expect(curve.start.dy, inExclusiveRange(low.bottom, low.bottom + 2.5));
+    expect(curve.end.dy, inExclusiveRange(high.bottom, high.bottom + 2.5));
   });
 
   test('a curve is bowed to the side the file asked for', () {

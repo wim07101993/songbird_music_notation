@@ -1,3 +1,84 @@
+## Unreleased
+
+- A voice that moves between the two staves of an instrument has its notes
+  joined by one beam, between the staves where the hands are apart. Each staff
+  used to draw its own notes, with a flag where a beam began or ended on the
+  other.
+- How a chord is to be played is drawn where the font has a sign for it: an
+  up-bow, a down-bow, a snapped string, a thumb position and ten more.
+- A note written without a stem (`Chord.printStem`) has neither stem nor
+  flag.
+- A tuplet that begins or ends on a rest is bracketed from the rest.
+- Whether voices share a staff is decided by what is printed on it. A voice
+  beside a hidden one, or beside a direction entered in another voice, keeps
+  its marks by its noteheads and has its ties bowed away from its stems.
+- A whole or a half rest on a staff of one line hangs from and lies on that
+  line. A rest that a file places has its dot beside it, and a rest between a
+  melody and a bass stays between them.
+- The dots of a chord with a second in it are past all of its notes, and so is
+  the room the spacing keeps for them.
+- A slur over whole notes begins and ends at their noteheads.
+- A dynamic stands clear of an octave line that runs on from the system
+  before, and an `8va` written between two notes starts over the first it
+  moves.
+- Hairpins that meet are all drawn, however many a line holds: directions at
+  one place keep their order in a system of more than thirty-two.
+- Grace notes: a finger number is beside its own grace note; a beam is drawn
+  clear of a grace note among the notes it joins; and a group keeps its beam
+  when a beamed pair of grace notes is in it.
+- A flag is given its room by the stem the note is drawn with, and an
+  accidental of a voice that steps aside has room after a flagged note.
+- Chord symbols in a measure nobody plays in each have a place, and a symbol
+  written on the lower staff of a part is drawn over the top one.
+- A multi-measure rest ends at a rest with a fermata over it, and is found in
+  a second block of attributes. `SystemLayout.measureAtX` gives the measure
+  the bar is drawn in for a point past the end of such a line.
+- A measure that asks for a new page begins a system. A line of one-note
+  measures ends on the margin, not past it.
+- With `EngravingStyle.hideEmptyParts`, the music of a system begins after the
+  clefs and keys of the parts that are in it, and a direction that prints
+  nothing does not keep its part.
+- A system that ends before a measure with a barline of its own still ends in
+  a barline, the plain barline of a volta is not drawn at the head of the
+  next, and the barlines between the staves are those on them.
+- In tablature, a slur of the upper of two voices is bowed away from the
+  staff, and a click on a fret number finds its note.
+- A short dashed curve is still seen to be broken.
+- The staves of an instrument that a beam or a slur runs between are engraved
+  with what the other holds in view. A slur keeps clear of such a beam and of
+  the stems that go to it, on the side the file asks for, and the staves are
+  set apart for what is written between them. A slur between two staves is
+  drawn by the staff it begins on and is among that staff's elements, no
+  longer among `SystemLayout.elements`.
+- What a file says of the way one note is played is drawn: a hole, a harmon
+  mute, a handbell, an arrow, a tap, a brass bend, a flip, a smear and a
+  technique without a name, each with its sign or its words. A bend is written
+  as how far it goes (`full`, `½`). A tap and a bend are written over a
+  tablature too. An arrow that points two ways or goes round in a circle is
+  not drawn: the font has no sign for one.
+- A hammer-on and a pull-off are drawn: a curve from the one note to the
+  other, with `H`, `P` or the letter the file writes over it.
+- The syllables that share a note are all printed, run together by an
+  undertie from the music font or by the sign the file writes, and the note
+  is given the room for them.
+- A tremolo is drawn through the stem of its note with as many strokes as it
+  has, and over a note without a stem. It was three strokes over the staff.
+- New `LayoutEngine.measure` and `LayoutEngine.layoutMeasured`: a score is
+  measured once, as a `MeasuredScore`, and laid out to as many widths as
+  wanted. `ScoreController` does so, and a new width or zoom no longer
+  measures the score again.
+- `ScoreController` lets go of the system breaks of a score the first time it
+  draws one part of it alone, not the second, and a layout asked for straight
+  after `execute`, `undo`, `redo` or `replaceScore` is of the score as it is
+  then.
+- New `GlyphElement.leftOfOrigin`, for a glyph the font centres on the point
+  it is drawn from: the box of a mark over a note is where its ink is.
+- A grace note is given its room by the stem it is drawn with, which is that
+  of the note it decorates.
+- Breaking: `SpacingEngine`, `MeasureSpacing`, `SpacingColumn` and
+  `StaffMeasure` are no longer exported. They are how the engine works, and
+  nothing that is exported takes or gives one.
+
 ## 0.2.1
 
 - New `EngravingStyle.hideEmptyParts`: a part is left out of the systems in
