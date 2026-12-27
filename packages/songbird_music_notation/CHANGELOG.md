@@ -112,6 +112,14 @@
   the staves themselves are out of view: a volta, a tempo, a chord symbol.
 - A staff of one line has barlines that reach a space over and under it.
   They had no length.
+- A double bar before a measure that opens with a repeat is one sign with it
+  inside a system: the first line of the double bar, and the heavy stroke of
+  the repeat where the second would be. They were four strokes side by side.
+  At the end of a line the double bar is whole and the repeat opens the next.
+- A fermata is past the end of the stem of its note where the stem is on its
+  side, and past the flag, the beam, the accent and the notes of another
+  voice that are in its way. It was a space and a half from the notehead
+  whichever way the stem went, and was drawn through the stem.
 - A beam is drawn past a note of its group that has nothing to print, a grace
   note stands where it would without a hidden one written after it, and a
   grace note without notes is left out. The first and the last stopped the

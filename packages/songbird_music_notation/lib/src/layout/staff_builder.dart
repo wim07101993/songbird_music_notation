@@ -792,6 +792,27 @@ class StaffContentBuilder {
     // A multi-measure rest is one bar with one barline, after the last
     // measure it stands for; the ones between are not printed.
     if (multiMeasureRests.hides(entry.slot.index + 1)) return;
+    // Of a double bar before an opening repeat only the first line: the
+    // heavy stroke of the repeat is the second, on the measure line, and
+    // this one stands before it as the thin stroke after it does. At the
+    // end of a line the double bar is whole, and the repeat opens the next.
+    if (!entry.isSystemEnd &&
+        BarlineMetrics.doubleBarSharesStrokeWithRepeatAfter(
+          part,
+          entry.slot.index,
+        )) {
+      final firstLine = BarlineMetrics.of(null, style, metrics);
+      _drawBarlineAt(
+        barline,
+        entry.measure,
+        left:
+            entry.slot.right -
+            style.lines.thinThickBarlineSeparation -
+            firstLine.width,
+        geometry: firstLine,
+      );
+      return;
+    }
     final geometry = BarlineMetrics.of(barline, style, metrics);
     if (geometry.pieces.isEmpty) return;
     _drawBarlineAt(
@@ -1946,12 +1967,30 @@ class StaffContentBuilder {
   }
 
   void _drawFermatas(Chord chord, _ChordPlacement placement) {
+    final centre = placement.x + placement.noteheadWidth / 2;
     for (final fermata in chord.fermatas) {
       final above = fermata.placement == Placement.above;
       final glyph = NotationGlyphs.fermata(fermata.shape, above: above);
+      // A space and a half from the note, and outside the staff. And past
+      // all that is written where it stands: the stem of its note when that
+      // goes its way, with the flag or the beam at the end of it, the accent
+      // on the note, and the notes of another voice between it and its own.
+      // It is the outermost of what a note carries.
+      final halfWidth = metrics.glyphSize(glyph).width / 2;
+      final written = _drawn.reach(
+        centre - halfWidth,
+        centre + halfWidth,
+        above: above,
+      );
       final y = above
-          ? math.min(placement.topY, _geometry.lineY(lineCount)) - 1.5
-          : math.max(placement.bottomY, _geometry.lineY(1)) + 1.5;
+          ? math.min(
+              math.min(placement.topY, _geometry.lineY(lineCount)) - 1.5,
+              written - style.articulationGap,
+            )
+          : math.max(
+              math.max(placement.bottomY, _geometry.lineY(1)) + 1.5,
+              written + style.articulationGap,
+            );
       // Placed by its own box, like the other small marks. Put there by its
       // origin instead, a fermata sits half a space from where it was asked
       // for, and — because the box it reports is centred on that origin — the
@@ -1959,7 +1998,7 @@ class StaffContentBuilder {
       _drawn.add(
         _markAt(
           glyph,
-          placement.x + placement.noteheadWidth / 2,
+          centre,
           y,
           above: above,
           role: ElementRole.fermata,

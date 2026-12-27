@@ -236,6 +236,13 @@ void main() {
       // A left barline carrying nothing but a volta's start is not one of
       // these: it has no strokes of its own to stand on the measure line.
       if (measure.leftBarline?.repeat == null) continue;
+      // Nor is one that follows a barline the measure before it asked for
+      // by name, which is drawn before it: the test after this one is about
+      // a double bar there.
+      final before = slot.index == 0
+          ? null
+          : staff.part.measures[slot.index - 1].rightBarline;
+      if (before != null && before.style != BarStyle.regular) continue;
       checked++;
 
       final strokes =
@@ -265,6 +272,106 @@ void main() {
       expect(strokes.first.bounds.left, closeTo(slot.left, 0.02));
     }
     expect(checked, greaterThan(0), reason: 'the score has an opening repeat');
+  });
+
+  test('a double bar and the repeat that opens the measure after it '
+      'share a stroke', () {
+    // Two signs at one barline are one sign, as a closing and an opening
+    // repeat are: the first line of the double bar, and the heavy stroke of
+    // the repeat where its second line would be. Each drawn whole, they
+    // were four strokes with the same white between every two.
+    final system = wide.systems.single;
+    final measures = system.staves.first.part.measures;
+    final slot = system.measures.firstWhere(
+      (slot) =>
+          slot.index > 0 &&
+          measures[slot.index].leftBarline?.repeat?.direction ==
+              RepeatDirection.forward &&
+          measures[slot.index - 1].rightBarline?.style == BarStyle.lightLight,
+    );
+    for (final staff in system.staves) {
+      final strokes =
+          staff.elements
+              .whereType<LineElement>()
+              .where(
+                (element) =>
+                    element.role == ElementRole.barline &&
+                    element.bounds.left >= slot.left - 3 &&
+                    element.bounds.left < slot.left + 3,
+              )
+              .toList()
+            ..sort((a, b) => a.bounds.left.compareTo(b.bounds.left));
+      expect(strokes, hasLength(3));
+      final [first, heavy, light] = strokes;
+      expect(heavy.thickness, greaterThan(first.thickness));
+      expect(light.thickness, first.thickness);
+      // The repeat stands on the measure line, as it does with no double
+      // bar before it, and the line before it is as far from the heavy
+      // stroke as the one after it.
+      expect(heavy.bounds.left, closeTo(slot.left, 0.02));
+      final whiteBefore = heavy.bounds.left - first.bounds.right;
+      expect(whiteBefore, greaterThan(0.1));
+      expect(
+        whiteBefore,
+        closeTo(light.bounds.left - heavy.bounds.right, 0.02),
+      );
+
+      // And the dots of the repeat after all three.
+      final dots = staff.elements.whereType<GlyphElement>().where(
+        (element) =>
+            element.glyph == NotationGlyphs.repeatDots &&
+            element.bounds.left >= slot.left &&
+            element.bounds.left < slot.left + 3,
+      );
+      expect(dots, isNotEmpty);
+      for (final dot in dots) {
+        expect(dot.bounds.left, greaterThan(light.bounds.right));
+      }
+    }
+  });
+
+  test('a double bar at the end of a line is whole '
+      'when the next line opens with a repeat', () {
+    // There the two are not side by side, and neither stands in for a part
+    // of the other.
+    final systems = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('C5', type: 'whole', duration: 16)}
+  <barline location="right"><bar-style>light-light</bar-style></barline>
+</measure>
+<measure number="2"><print new-system="yes"/>
+  <barline location="left"><bar-style>heavy-light</bar-style>
+    <repeat direction="forward"/></barline>
+  ${noteXml('C5', type: 'whole', duration: 16)}
+</measure>
+'''),
+          width: 80,
+        )
+        .systems;
+    expect(systems, hasLength(2));
+    List<LineElement> strokesOf(SystemLayout system) =>
+        system.staves.single.elements
+            .whereType<LineElement>()
+            .where((element) => element.role == ElementRole.barline)
+            .toList()
+          ..sort((a, b) => a.bounds.left.compareTo(b.bounds.left));
+
+    final closing = strokesOf(systems.first);
+    expect(closing, hasLength(2));
+    expect(closing.first.thickness, closing.last.thickness);
+    expect(
+      closing.last.bounds.right,
+      closeTo(systems.first.measures.single.right, 0.02),
+    );
+
+    final opening = strokesOf(systems.last);
+    expect(opening.first.thickness, greaterThan(opening[1].thickness));
+    expect(
+      opening.first.bounds.left,
+      lessThan(systems.last.measures.single.musicLeft),
+    );
   });
 
   test('a glyph reports the box the font gives it', () {

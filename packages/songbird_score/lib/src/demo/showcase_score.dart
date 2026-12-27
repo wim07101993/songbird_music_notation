@@ -14,12 +14,15 @@ import 'package:songbird_score/songbird_score.dart';
 /// thirty lines of XML.
 ///
 /// It is in two sections. The first four measures are the marks every score
-/// has. The five after them — a silence, a change of key and metre, and three
-/// measures in six-eight — are the ones a guitar part is full of and a
-/// renderer meets last: the bar that stands for several of rest, the line of
-/// an 8va, the dashed bracket of a barré, the figures for fingers and
-/// strings, two voices on one notehead, notes in parentheses and at cue size,
-/// and a spread chord with an accidental before it.
+/// has. The seven after them are in six-eight, after a change of key and
+/// metre. They begin with a silence, a pause before a double bar and a
+/// measure that is played twice: two signs at one barline, and a pause on
+/// the side of its note that the stem is on. The last three are the marks a
+/// guitar part is full of and a renderer meets last: the bar that stands
+/// for several of rest, the line of an 8va, the dashed bracket of a barré,
+/// the figures for fingers and strings, two voices on one notehead, notes in
+/// parentheses and at cue size, and a spread chord with an accidental before
+/// it.
 Score buildShowcaseScore() {
   final voice = Part(id: 'P1', name: 'Voice', abbreviation: 'V.');
   final viola = Part(id: 'P2', name: 'Viola', abbreviation: 'Vla.');
@@ -49,6 +52,13 @@ Score buildShowcaseScore() {
         ),
       ],
     ),
+  );
+
+  _addMeasuresSevenAndEight(
+    voice: voice,
+    viola: viola,
+    piano: piano,
+    guitar: guitar,
   );
 
   _addVoiceCases(voice);
@@ -494,6 +504,90 @@ void _addMeasuresFiveAndSix(Part part, {int staves = 1}) {
   part.measures.addAll([fifth, sixth]);
 }
 
+/// Measures seven and eight: everybody holds a note under a pause, before a
+/// double bar, and then plays one measure twice.
+///
+/// The double bar and the repeat that opens the measure after it are two
+/// signs at one barline. And the pianist's right hand holds its note in two
+/// voices, so that one pause is over a stem that goes up and the other under
+/// one that goes down: past the end of the stem, not through it.
+void _addMeasuresSevenAndEight({
+  required Part voice,
+  required Part viola,
+  required Part piano,
+  required Part guitar,
+}) {
+  Measure pauseBeforeDoubleBar() =>
+      _measure(7)..rightBarline = Barline(style: BarStyle.lightLight);
+  Measure playedTwice() => _measure(8)
+    ..leftBarline = Barline(
+      location: BarlineLocation.left,
+      style: BarStyle.heavyLight,
+      repeat: const Repeat(direction: RepeatDirection.forward),
+    )
+    ..rightBarline = Barline(
+      style: BarStyle.lightHeavy,
+      repeat: const Repeat(direction: RepeatDirection.backward, times: 2),
+    );
+  const over = [Fermata()];
+  const under = [Fermata(placement: Placement.below)];
+  final secondBeat = _eighth(3);
+
+  voice.measures.addAll([
+    pauseBeforeDoubleBar()..add(
+      _note('E5', Fraction.zero, NoteType.half, dots: 1, fermatas: over),
+    ),
+    playedTwice()
+      ..add(_note('C#5', Fraction.zero, NoteType.quarter, dots: 1))
+      ..add(_note('B4', secondBeat, NoteType.quarter, dots: 1)),
+  ]);
+
+  viola.measures.addAll([
+    pauseBeforeDoubleBar()..add(
+      _note('D4', Fraction.zero, NoteType.half, dots: 1, fermatas: over),
+    ),
+    playedTwice()..add(_note('E4', Fraction.zero, NoteType.half, dots: 1)),
+  ]);
+
+  piano.measures.addAll([
+    pauseBeforeDoubleBar()
+      ..add(_note('E5', Fraction.zero, NoteType.half, dots: 1, fermatas: over))
+      ..add(
+        _note(
+          'A4',
+          Fraction.zero,
+          NoteType.half,
+          dots: 1,
+          voice: 2,
+          fermatas: under,
+        ),
+      )
+      ..add(
+        _note(
+          'A2',
+          Fraction.zero,
+          NoteType.half,
+          dots: 1,
+          staff: 2,
+          fermatas: under,
+        ),
+      ),
+    playedTwice()
+      ..add(_note('C#5', Fraction.zero, NoteType.quarter, dots: 1))
+      ..add(_note('E5', secondBeat, NoteType.quarter, dots: 1))
+      ..add(_note('A2', Fraction.zero, NoteType.half, dots: 1, staff: 2)),
+  ]);
+
+  guitar.measures.addAll([
+    pauseBeforeDoubleBar()..add(
+      _note('A3', Fraction.zero, NoteType.half, dots: 1, fermatas: over),
+    ),
+    playedTwice()
+      ..add(_note('E4', Fraction.zero, NoteType.quarter, dots: 1))
+      ..add(_note('C#4', secondBeat, NoteType.quarter, dots: 1)),
+  ]);
+}
+
 /// The singer's last three measures: an accidental and a notehead in
 /// parentheses, notes at cue size, a dashed slur and a dotted tie, and words
 /// at the very end of the piece.
@@ -508,9 +602,9 @@ void _addVoiceCases(Part part) {
     );
   // What the guitar plays next, written small for the singer to find the
   // entry by.
-  final seventh = _measure(7)..add(reminded);
+  final ninth = _measure(9)..add(reminded);
   for (final (index, pitch) in const ['C#5', 'D5', 'E5'].indexed) {
-    seventh.add(
+    ninth.add(
       _note(pitch, _eighth(3 + index), NoteType.eighth)..size = NoteSize.cue,
     );
   }
@@ -520,7 +614,7 @@ void _addVoiceCases(Part part) {
   held.notes.single
     ..tie = TieState.start
     ..tied = true;
-  final eighth = _measure(8)
+  final tenth = _measure(10)
     ..add(phraseStart)
     ..add(_note('D5', _eighth(2), NoteType.eighth))
     ..add(held);
@@ -529,7 +623,7 @@ void _addVoiceCases(Part part) {
   arrival.notes.single
     ..tie = TieState.stop
     ..tied = true;
-  final ninth = _measure(9)
+  final eleventh = _measure(11)
     ..rightBarline = Barline(style: BarStyle.lightHeavy)
     ..add(arrival)
     // An optional last note: sung if the singer has the breath for it.
@@ -547,7 +641,7 @@ void _addVoiceCases(Part part) {
       ),
     );
 
-  part.measures.addAll([seventh, eighth, ninth]);
+  part.measures.addAll([ninth, tenth, eleventh]);
   part.spanners
     // An editor's slur, and a tie the source left to the player.
     ..add(Slur(start: phraseStart, end: held, lineStyle: LineStyle.dashed))
@@ -566,7 +660,7 @@ void _addVoiceCases(Part part) {
 /// the three sharps go in an alto clef.
 void _addViolaCases(Part part) {
   for (final (index, pitch) in const ['E4', 'C#4', 'A3'].indexed) {
-    final measure = _measure(7 + index)
+    final measure = _measure(9 + index)
       ..add(_note(pitch, Fraction.zero, NoteType.half, dots: 1));
     if (index == 2) measure.rightBarline = Barline(style: BarStyle.lightHeavy);
     part.measures.add(measure);
@@ -577,7 +671,7 @@ void _addViolaCases(Part part) {
 /// under an 8va that stops half way through a measure. It ends on a spread
 /// chord.
 void _addPianoCases(Part part) {
-  final seventh = _measure(7)
+  final ninth = _measure(9)
     ..add(
       Direction(
         position: Fraction.zero,
@@ -593,10 +687,10 @@ void _addPianoCases(Part part) {
     'E6',
     'C#6',
   ].indexed) {
-    seventh.add(_note(pitch, _eighth(index), NoteType.eighth));
+    ninth.add(_note(pitch, _eighth(index), NoteType.eighth));
   }
 
-  final eighth = _measure(8)
+  final tenth = _measure(10)
     ..add(
       Direction(
         position: _eighth(3),
@@ -614,13 +708,13 @@ void _addPianoCases(Part part) {
     'C#5',
     'A4',
   ].indexed) {
-    eighth.add(_note(pitch, _eighth(index), NoteType.eighth));
+    tenth.add(_note(pitch, _eighth(index), NoteType.eighth));
   }
 
   // The seventh that leads back to the sign, spread. Its G is not the G
   // sharp of the key, so it has a natural before it, and the wavy line goes
   // before that: the two want the same place down the left of the chord.
-  final ninth = _measure(9)
+  final eleventh = _measure(11)
     ..rightBarline = Barline(style: BarStyle.lightHeavy)
     ..add(
       Chord(
@@ -634,7 +728,7 @@ void _addPianoCases(Part part) {
     )
     ..add(_note('A2', Fraction.zero, NoteType.half, dots: 1, staff: 2));
 
-  part.measures.addAll([seventh, eighth, ninth]);
+  part.measures.addAll([ninth, tenth, eleventh]);
 }
 
 /// The guitar's three measures, which are where most of these marks come
@@ -642,7 +736,7 @@ void _addPianoCases(Part part) {
 void _addGuitarCases(Part part) {
   // A sixteenth after a dotted eighth is joined to it by a beam and has a
   // stub of a second one to itself, which has to slope as the beam does.
-  final seventh = _measure(7)
+  final ninth = _measure(9)
     ..add(_note('C#4', Fraction.zero, NoteType.eighth, dots: 1))
     ..add(_note('D4', Fraction(3, 16), NoteType.sixteenth))
     ..add(_note('E4', _eighth(2), NoteType.eighth))
@@ -678,7 +772,7 @@ void _addGuitarCases(Part part) {
     (_eighth(3), 'Bm7'),
     (_eighth(5), 'E7'),
   ]) {
-    seventh.add(Harmony.parseSymbol(symbol, position: position)!);
+    ninth.add(Harmony.parseSymbol(symbol, position: position)!);
   }
 
   // Two voices. The upper one is fingered: which finger stops each note,
@@ -696,7 +790,7 @@ void _addGuitarCases(Part part) {
   bass.notes.single
     ..string = 5
     ..pluck = 'p';
-  final eighth = _measure(8)
+  final tenth = _measure(10)
     ..add(Harmony.parseSymbol('N.C.', position: Fraction.zero)!)
     ..add(open)
     ..add(stopped)
@@ -711,10 +805,10 @@ void _addGuitarCases(Part part) {
   harmonic.notes.single
     ..harmonic = Harmonic.natural
     ..string = 1;
-  final ninth = _measure(9)
+  final eleventh = _measure(11)
     ..rightBarline = Barline(style: BarStyle.lightHeavy)
     ..add(Harmony.parseSymbol('A7', position: Fraction.zero)!)
     ..add(harmonic);
 
-  part.measures.addAll([seventh, eighth, ninth]);
+  part.measures.addAll([ninth, tenth, eleventh]);
 }

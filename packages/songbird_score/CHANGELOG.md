@@ -76,6 +76,10 @@
   both of its ties.
 - `DirectionSpans` pairs the start of each hairpin with its stop too, by
   their number and their staff, as it does an octave line and a bracket.
+- The showcase score has two more measures, the seventh and the eighth: a
+  pause before a double bar, and a measure that opens with a repeat and is
+  played twice. The pianist's right hand holds its pause in two voices, one
+  over a stem that goes up and one under a stem that goes down.
 - Breaking: `Ornament.tremolo` is gone. A tremolo is `Chord.tremolo`, which
   says how many strokes it has and of which kind it is.
 - Breaking: `MetronomeDirection.beatUnit` and `secondBeatUnit` are a

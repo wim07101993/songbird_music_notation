@@ -470,6 +470,155 @@ void main() {
     );
   });
 
+  group('a fermata', () {
+    StaffLayout staffOf(String notes) => LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures(
+            '<measure number="1">${attributesXml()}$notes</measure>',
+          ),
+          width: 60,
+        )
+        .systems
+        .single
+        .staves
+        .single;
+
+    Rect fermataOf(StaffLayout staff) => staff.elements
+        .singleWhere((element) => element.role == ElementRole.fermata)
+        .bounds;
+
+    List<Rect> boxesOf(StaffLayout staff, ElementRole role) => [
+      for (final element in staff.elements)
+        if (element.role == role) element.bounds,
+    ];
+
+    const upright = '<fermata type="upright"/>';
+    const inverted = '<fermata type="inverted"/>';
+
+    test('is past the end of a stem that goes its way', () {
+      // It was set a space and a half from the notehead whichever way the
+      // stem went, and a stem is three and a half long: the upper voice of
+      // a piano score, stemmed up, had its pauses drawn through its stems.
+      final over = staffOf(
+        noteXml(
+              'E5',
+              type: 'half',
+              duration: 8,
+              stem: 'up',
+              notations: upright,
+            ) +
+            noteXml('C5', type: 'half', duration: 8),
+      );
+      final stemUp = boxesOf(over, ElementRole.stem).first;
+      expect(fermataOf(over).bottom, lessThan(stemUp.top));
+
+      final under = staffOf(
+        noteXml(
+              'G4',
+              type: 'half',
+              duration: 8,
+              stem: 'down',
+              notations: inverted,
+            ) +
+            noteXml('C5', type: 'half', duration: 8),
+      );
+      final stemDown = boxesOf(under, ElementRole.stem).first;
+      expect(fermataOf(under).top, greaterThan(stemDown.bottom));
+    });
+
+    test('is past the beam and the flag of its note', () {
+      final beamed = staffOf(
+        noteXml(
+              'E5',
+              type: 'eighth',
+              duration: 2,
+              stem: 'up',
+              beams: '<beam number="1">begin</beam>',
+              notations: upright,
+            ) +
+            noteXml(
+              'G5',
+              type: 'eighth',
+              duration: 2,
+              stem: 'up',
+              beams: '<beam number="1">end</beam>',
+            ) +
+            noteXml('C5', type: 'half', dots: 1, duration: 12),
+      );
+      for (final beam in boxesOf(beamed, ElementRole.beam)) {
+        expect(fermataOf(beamed).overlaps(beam), isFalse);
+      }
+
+      final flagged = staffOf(
+        noteXml(
+              'E5',
+              type: 'eighth',
+              duration: 2,
+              stem: 'up',
+              notations: upright,
+            ) +
+            noteXml('C5', type: 'eighth', duration: 2) +
+            noteXml('C5', type: 'half', dots: 1, duration: 12),
+      );
+      expect(
+        fermataOf(flagged).overlaps(boxesOf(flagged, ElementRole.flag).first),
+        isFalse,
+      );
+    });
+
+    test('of the lower of two voices is past the notes of the upper one', () {
+      // Written over the staff for a voice whose stems go down: the notes
+      // and the stem of the other voice are between it and its own note.
+      final upperVoice = noteXml('E5', type: 'half', duration: 8, stem: 'up');
+      final lowerVoice = [
+        noteXml(
+          'G4',
+          type: 'half',
+          duration: 8,
+          voice: 2,
+          stem: 'down',
+          notations: upright,
+        ),
+        noteXml('G4', type: 'half', duration: 8, voice: 2, stem: 'down'),
+      ].join();
+      final staff = staffOf(
+        '$upperVoice$upperVoice'
+        '<backup><duration>16</duration></backup>'
+        '$lowerVoice',
+      );
+      final fermata = fermataOf(staff);
+      for (final stem in boxesOf(staff, ElementRole.stem)) {
+        expect(fermata.overlaps(stem), isFalse);
+      }
+      for (final head in boxesOf(staff, ElementRole.notehead)) {
+        expect(fermata.overlaps(head), isFalse);
+      }
+    });
+
+    test('is outside the accent of its note', () {
+      final staff = staffOf(
+        noteXml(
+              'A5',
+              type: 'half',
+              duration: 8,
+              notations: '<articulations><accent/></articulations>$upright',
+            ) +
+            noteXml('C5', type: 'half', duration: 8),
+      );
+      final accent = boxesOf(staff, ElementRole.articulation).single;
+      expect(fermataOf(staff).bottom, lessThan(accent.top));
+    });
+
+    test('stays a space and a half over a note whose stem goes down', () {
+      final staff = staffOf(
+        noteXml('C5', type: 'half', duration: 8, notations: upright) +
+            noteXml('C5', type: 'half', duration: 8),
+      );
+      // Over the staff, not over the note inside it.
+      expect(fermataOf(staff).bottom, closeTo(-1.5, 0.01));
+    });
+  });
+
   test('a tuplet without a bracket keeps its number against the notes', () {
     // A bracket has to stand off by its own height so its hooks clear the
     // music; a number written on its own does not, and given that room it

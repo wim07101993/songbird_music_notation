@@ -17,7 +17,7 @@ void main() {
       'Guitar',
     ]);
     for (final part in score.parts) {
-      expect(part.measures, hasLength(9), reason: part.name);
+      expect(part.measures, hasLength(11), reason: part.name);
     }
   });
 
