@@ -1,4 +1,4 @@
-## Unreleased
+## 0.3.0
 
 - New `Measure.printedVoicesOn`: the voices that print a note or a rest on a
   staff. `Beaming.applyStemDirections` goes by it, so a voice that is alone to

@@ -1,4 +1,4 @@
-## Unreleased
+## 0.3.0
 
 - New `renderScoreToPdf`: a score engraved on sheets of a `PaperSize`, as the
   bytes of a PDF file. The music is drawn as outlines and stays sharp at any
