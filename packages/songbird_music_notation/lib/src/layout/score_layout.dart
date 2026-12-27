@@ -67,6 +67,7 @@ class MeasureSlot {
     required this.musicRight,
     required this.columnPositions,
     this.openingBarlineRight,
+    this.duration,
   });
 
   /// Index of this measure within each part.
@@ -92,19 +93,43 @@ class MeasureSlot {
   /// x of each rhythmic position in the measure, shared by every part.
   final Map<Fraction, double> columnPositions;
 
+  /// How long the measure lasts: the moment its music ends, at [musicRight].
+  /// Null when the slot was not told.
+  final Fraction? duration;
+
   double get right => left + width;
 
-  /// x of [position] within the measure, falling back to proportional
-  /// placement for a position no part actually used.
+  /// x of [position] within the measure.
+  ///
+  /// A position no part has anything written at lies between the two that
+  /// are written at on either side of it, as far along as it is in time: the
+  /// middle of a long note is half way to the next one. After the last of
+  /// them it lies as far along towards [musicRight], which is where the
+  /// measure ends; or with that last one, when the slot was not told how
+  /// long the measure is.
   double xFor(Fraction position) {
     final exact = columnPositions[position];
     if (exact != null) return exact;
     if (columnPositions.isEmpty) return musicLeft;
-    Fraction? bestKey;
+    Fraction? before;
+    Fraction? after;
     for (final key in columnPositions.keys) {
-      if (key <= position && (bestKey == null || key > bestKey)) bestKey = key;
+      if (key <= position) {
+        if (before == null || key > before) before = key;
+      } else if (after == null || key < after) {
+        after = key;
+      }
     }
-    return bestKey == null ? musicLeft : columnPositions[bestKey]!;
+    if (before == null) return musicLeft;
+    final from = columnPositions[before]!;
+    final end = after ?? duration;
+    if (end == null || end <= before) return from;
+    final to = after == null ? musicRight : columnPositions[after]!;
+    if (position >= end) return to;
+    return from +
+        (to - from) *
+            (position - before).toDouble() /
+            (end - before).toDouble();
   }
 }
 
@@ -155,13 +180,22 @@ class SystemLayout {
     return null;
   }
 
-  /// The measure slot containing page x, or `null` outside the system.
+  /// The measure slot containing page x: the last one printed for an x past
+  /// the end of the line, and `null` for one left of the first measure,
+  /// where the name of the part is written and no measure is meant.
   MeasureSlot? measureAtX(double x) {
     final local = x - left;
+    if (measures.isEmpty || local < measures.first.left) return null;
     for (final measure in measures) {
       if (local >= measure.left && local < measure.right) return measure;
     }
-    return measures.isEmpty ? null : measures.last;
+    // Past the end of the line it is the last measure printed there. The
+    // last one of the system may be one that a multi-measure rest stands
+    // for, which has no width and nothing drawn in it to have been meant.
+    for (final measure in measures.reversed) {
+      if (measure.width > 0) return measure;
+    }
+    return measures.last;
   }
 }
 
@@ -293,26 +327,40 @@ class ScoreLayout {
     return hits.first;
   }
 
+  /// Every role is named, so that a new one cannot be left to rank under the
+  /// staff line it is drawn on.
   static int _priority(ElementRole role) => switch (role) {
-    ElementRole.notehead => 100,
+    // A fret number is the note of a tablature staff.
+    ElementRole.notehead || ElementRole.tabNumber => 100,
     ElementRole.rest => 95,
     ElementRole.accidental => 90,
-    ElementRole.lyric => 85,
+    ElementRole.lyric || ElementRole.chordSymbol => 85,
     ElementRole.dynamics => 80,
-    ElementRole.articulation || ElementRole.ornament => 75,
-    ElementRole.augmentationDot => 70,
+    ElementRole.articulation ||
+    ElementRole.ornament ||
+    ElementRole.technique ||
+    ElementRole.fermata => 75,
+    ElementRole.augmentationDot || ElementRole.parenthesis => 70,
+    ElementRole.arpeggio => 65,
     ElementRole.flag => 60,
     ElementRole.stem => 55,
     ElementRole.beam => 50,
-    ElementRole.slur || ElementRole.tie => 45,
+    ElementRole.slur ||
+    ElementRole.tie ||
+    ElementRole.tuplet ||
+    ElementRole.wedge ||
+    ElementRole.octaveLine ||
+    ElementRole.directionLine => 45,
     ElementRole.clef ||
     ElementRole.keySignature ||
     ElementRole.timeSignature => 40,
     ElementRole.barline => 30,
-    ElementRole.text || ElementRole.partName => 20,
+    ElementRole.ending => 25,
+    ElementRole.text || ElementRole.partName || ElementRole.measureNumber => 20,
+    ElementRole.bracket => 15,
     ElementRole.ledgerLine => 10,
     ElementRole.staffLine => 5,
-    _ => 1,
+    ElementRole.cursor => 1,
   };
 }
 

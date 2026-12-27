@@ -57,6 +57,13 @@ class Note {
     this.fingering,
     this.pluck,
     this.harmonic,
+    this.bends = const [],
+    this.hole,
+    this.arrow,
+    this.handbell,
+    this.harmonMute,
+    this.tap,
+    this.otherTechnical,
     this.parentheses = false,
     this.printObject = true,
     this.printSpacing = true,
@@ -114,6 +121,28 @@ class Note {
   /// Set when the note is played as a harmonic.
   Harmonic? harmonic;
 
+  /// How its string is bent, in the order it happens: a bend and the release
+  /// after it are two.
+  List<Bend> bends;
+
+  /// The hole that is covered to play it, on a wind instrument.
+  Hole? hole;
+
+  /// The arrow written at it.
+  Arrow? arrow;
+
+  /// How it is rung, on a handbell.
+  HandbellTechnique? handbell;
+
+  /// How far the stem of a harmon mute is covered while it sounds.
+  HarmonMute? harmonMute;
+
+  /// Set when the note is tapped.
+  Tap? tap;
+
+  /// A way of playing it that there is no name for here.
+  OtherTechnical? otherTechnical;
+
   /// Whether the notehead is written in parentheses, as an optional note or
   /// one that is only played the second time is.
   bool parentheses;
@@ -170,6 +199,13 @@ class Note {
     fingering: fingering,
     pluck: pluck,
     harmonic: harmonic,
+    bends: [...bends],
+    hole: hole,
+    arrow: arrow,
+    handbell: handbell,
+    harmonMute: harmonMute,
+    tap: tap,
+    otherTechnical: otherTechnical,
     parentheses: parentheses,
     printObject: printObject,
     printSpacing: printSpacing,
@@ -213,6 +249,7 @@ class Chord extends MusicalEvent {
     super.voice,
     super.staff,
     this.stem = StemDirection.none,
+    this.printStem = true,
     this.beams = const [],
     this.articulations = const [],
     this.ornaments = const [],
@@ -236,6 +273,14 @@ class Chord extends MusicalEvent {
 
   /// The stem direction, or [StemDirection.none] to let layout decide.
   StemDirection stem;
+
+  /// Whether the stem is drawn.
+  ///
+  /// A file writes a note without one where its head alone is the notation:
+  /// the notes of a chant, the slashes that stand for the beats of a bar. Not
+  /// the same as [stem] being [StemDirection.none], which says that the file
+  /// left the direction open.
+  bool printStem;
 
   /// Beams by level, empty for an unbeamed note.
   List<Beam> beams;
@@ -311,6 +356,7 @@ class Chord extends MusicalEvent {
     voice: voice,
     staff: staff,
     stem: stem,
+    printStem: printStem,
     beams: [...beams],
     articulations: [...articulations],
     ornaments: [...ornaments],

@@ -272,7 +272,6 @@ enum Ornament {
   mordent,
   invertedMordent,
   schleifer,
-  tremolo,
   haydn,
   otherOrnament,
 }
@@ -310,6 +309,179 @@ enum Technical {
   harmonMute,
   golpe,
   otherTechnical,
+}
+
+/// How far something that can be covered is open: a hole of a wind
+/// instrument, the stem of a harmon mute.
+enum Openness { open, half, closed }
+
+/// The half that is closed, of something that is half open.
+enum ClosedHalf { right, bottom, left, top }
+
+/// The line a bend is drawn as.
+enum BendShape { angled, curved }
+
+/// How far a string is bent, as guitar music and tablature write it.
+///
+/// A string that is bent and let back again has two of these on the one
+/// note: the bend, and after it the release.
+class Bend {
+  const Bend({
+    required this.semitones,
+    this.preBend = false,
+    this.release = false,
+    this.withBar,
+    this.shape,
+  });
+
+  /// How far the pitch moves: two for a bend of a whole tone, a half for a
+  /// quarter tone. Below zero where the string is let back, which a release
+  /// does by as much as the bend before it went up.
+  final double semitones;
+
+  /// Whether the string is bent before it is struck, so that the note
+  /// begins at the bent pitch.
+  final bool preBend;
+
+  /// Whether this lets a bent string back, rather than bending it.
+  final bool release;
+
+  /// How a bend made with the bar at the bridge is written, in the file's
+  /// own words: `scoop`, `dip`. Empty where the file says only that the bar
+  /// is used, and null where it is not.
+  final String? withBar;
+
+  final BendShape? shape;
+}
+
+/// A hole of a wind instrument and how far a finger covers it.
+class Hole {
+  const Hole({
+    required this.openness,
+    this.closedHalf,
+    this.type,
+    this.shape,
+  });
+
+  final Openness openness;
+
+  /// Which half is covered, of a hole that is half open.
+  final ClosedHalf? closedHalf;
+
+  /// Which hole it is, in the file's own words: the thumb hole of a
+  /// recorder, a hole of a tin whistle.
+  final String? type;
+
+  /// The shape its sign is drawn in where that is not a circle, in the
+  /// file's own words.
+  final String? shape;
+}
+
+/// Which way an arrow points.
+enum ArrowDirection {
+  left,
+  up,
+  right,
+  down,
+  northwest,
+  northeast,
+  southeast,
+  southwest,
+  leftRight,
+  upDown,
+  northwestSoutheast,
+  northeastSouthwest,
+  other,
+}
+
+/// How the shaft and the head of an arrow are drawn.
+enum ArrowStyle { single, double, filled, hollow, paired, combined, other }
+
+/// Which way an arrow that goes round in a circle turns.
+enum ArrowRotation { clockwise, anticlockwise }
+
+/// An arrow over a note, for the way a hand, a bow or a mallet is to move.
+class Arrow {
+  /// An arrow that points in [direction].
+  const Arrow({
+    required ArrowDirection this.direction,
+    this.style,
+    this.headOnly = false,
+    this.smuflGlyph,
+  }) : rotation = null;
+
+  /// An arrow that goes round in a circle.
+  const Arrow.circular(ArrowRotation this.rotation, {this.smuflGlyph})
+    : direction = null,
+      style = null,
+      headOnly = false;
+
+  /// Null for an arrow that goes round in a circle.
+  final ArrowDirection? direction;
+
+  final ArrowStyle? style;
+
+  /// Whether only the head is drawn, without a shaft.
+  final bool headOnly;
+
+  /// Null for an arrow that points one way.
+  final ArrowRotation? rotation;
+
+  /// The name of the SMuFL glyph the file asks for, where it asks for one.
+  final String? smuflGlyph;
+}
+
+/// The ways of ringing a handbell that have a sign of their own.
+enum HandbellTechnique {
+  belltree,
+  damp,
+  echo,
+  gyro,
+  handMartellato,
+  malletLift,
+  malletTable,
+  martellato,
+  martellatoLift,
+  mutedMartellato,
+  pluckLift,
+  swing,
+}
+
+/// How far the hand covers the stem of a harmon mute.
+class HarmonMute {
+  const HarmonMute({required this.openness, this.closedHalf});
+
+  final Openness openness;
+
+  /// Which half is covered, of a stem that is half open.
+  final ClosedHalf? closedHalf;
+}
+
+/// One of a player's two hands.
+enum Hand { left, right }
+
+/// A note sounded by tapping its string against the fretboard.
+class Tap {
+  const Tap({this.text = '', this.hand});
+
+  /// What is written over the note, `T` or `+` as a rule. Empty where the
+  /// file leaves the sign to be chosen, by [hand] if it names one.
+  final String text;
+
+  final Hand? hand;
+}
+
+/// A way of playing a note that there is no name for here, kept as what is
+/// printed for it.
+class OtherTechnical {
+  const OtherTechnical({this.text = '', this.smuflGlyph});
+
+  /// The words printed at the note. Empty where a sign stands for them.
+  final String text;
+
+  /// The name of the SMuFL glyph printed at the note, where the file gives
+  /// one.
+  final String? smuflGlyph;
 }
 
 /// The fermata shapes.
@@ -350,6 +522,29 @@ class Tremolo {
   final TremoloKind kind;
 }
 
+/// A syllable sung on the same note as the one before it, the two run
+/// together as the last vowel of one word and the first of the next are.
+class JoinedSyllable {
+  JoinedSyllable({
+    required this.text,
+    this.syllabic = Syllabic.single,
+    this.elision,
+  });
+
+  /// The syllable itself.
+  String text;
+
+  /// Where the syllable falls within its word.
+  Syllabic syllabic;
+
+  /// Character joining this syllable to the next, where another follows on
+  /// the note.
+  String? elision;
+
+  JoinedSyllable copy() =>
+      JoinedSyllable(text: text, syllabic: syllabic, elision: elision);
+}
+
 /// A syllable of text under a note.
 class Lyric {
   Lyric({
@@ -359,17 +554,20 @@ class Lyric {
     this.name,
     this.extend = false,
     this.elision,
+    List<JoinedSyllable>? joinedSyllables,
     this.placement = Placement.below,
-  });
+  }) : joinedSyllables = joinedSyllables ?? [];
 
-  /// The syllable itself.
+  /// The syllable itself: the first of them, where the note is sung to
+  /// several.
   String text;
 
   /// Which verse this syllable belongs to.
   int number;
 
   /// Where the syllable falls within its word, which decides whether a hyphen
-  /// is drawn after it.
+  /// is drawn after it. Where the note is sung to several, the hyphen after
+  /// the note is decided by the last of them: [syllabicOfLastSyllable].
   Syllabic syllabic;
 
   /// An optional label such as `chorus`.
@@ -379,9 +577,35 @@ class Lyric {
   bool extend;
 
   /// Character joining this syllable to the next when two land on one note.
+  ///
+  /// Empty or null where the sign is left to whoever prints it, which is
+  /// then the undertie.
   String? elision;
 
+  /// The syllables sung on this note after the first, each run together with
+  /// the one before it.
+  List<JoinedSyllable> joinedSyllables;
+
   Placement placement;
+
+  /// What is printed under the note: its syllables in order, with the sign
+  /// of their elision between each two.
+  String get printedText {
+    final printed = StringBuffer(text);
+    var sign = elision;
+    for (final syllable in joinedSyllables) {
+      printed
+        ..write(sign == null || sign.isEmpty ? '\u203F' : sign)
+        ..write(syllable.text);
+      sign = syllable.elision;
+    }
+    return printed.toString();
+  }
+
+  /// Where the last syllable on the note falls within its word, which is
+  /// what decides whether a hyphen is drawn after the note.
+  Syllabic get syllabicOfLastSyllable =>
+      joinedSyllables.lastOrNull?.syllabic ?? syllabic;
 
   Lyric copy() => Lyric(
     text: text,
@@ -390,6 +614,7 @@ class Lyric {
     name: name,
     extend: extend,
     elision: elision,
+    joinedSyllables: [for (final syllable in joinedSyllables) syllable.copy()],
     placement: placement,
   );
 }

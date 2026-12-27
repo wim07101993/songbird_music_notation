@@ -5,6 +5,7 @@ import 'package:songbird_score/src/model/measure.dart';
 import 'package:songbird_score/src/model/notations.dart';
 import 'package:songbird_score/src/model/part.dart';
 import 'package:songbird_score/src/model/score.dart';
+import 'package:songbird_score/src/model/spanner.dart';
 import 'package:songbird_score/src/theory/clef.dart';
 import 'package:songbird_score/src/theory/duration.dart';
 import 'package:songbird_score/src/theory/fraction.dart';
@@ -37,6 +38,9 @@ class InsertEventCommand extends EditCommand {
 
 /// Removes events from a measure, leaving the gap unfilled.
 ///
+/// The slurs, ties and other spanners that begin or end on one of them go
+/// with it, and a note that was tied to one of them is tied no longer.
+///
 /// Use [ReplaceWithRestCommand] when the voice has to stay rhythmically
 /// complete, which is usually what deleting a note in an existing part means.
 class DeleteEventsCommand extends EditCommand {
@@ -48,26 +52,49 @@ class DeleteEventsCommand extends EditCommand {
   final Measure measure;
   final List<MusicalEvent> events;
 
+  /// Each event that was removed with the place it had in the measure, first
+  /// place first.
+  List<(int, MusicalEvent)> _removed = const [];
+
+  _SpannersOfRemovedEvents? _spanners;
+
   @override
   String get label =>
       events.length == 1 ? 'Delete' : 'Delete ${events.length} items';
 
   @override
   void apply(Score score) {
+    _removed = [
+      for (final (index, event) in measure.events.indexed)
+        if (events.contains(event)) (index, event),
+    ];
     for (final event in events) {
       measure.remove(event);
     }
+    final part = score.parts
+        .where((part) => part.measures.contains(measure))
+        .firstOrNull;
+    _spanners = part == null
+        ? null
+        : _SpannersOfRemovedEvents.takenOutOf(part, events.toSet());
   }
 
   @override
   void revert(Score score) {
-    for (final event in events) {
-      measure.add(event);
+    // Each back where it was: what is written at one moment is told apart
+    // by the order it is kept in.
+    for (final (index, event) in _removed) {
+      measure.events.insert(index.clamp(0, measure.events.length), event);
     }
+    _spanners?.putBack();
   }
 }
 
 /// Turns notes into rests of the same length, which keeps the measure full.
+///
+/// A grace note takes no time and leaves no rest. The slurs, ties and other
+/// spanners that begin or end on a note go with it, and a note that was tied
+/// to it is tied no longer; the bracket of a tuplet stays, over the rest.
 class ReplaceWithRestCommand extends EditCommand {
   ReplaceWithRestCommand({
     required this.measure,
@@ -77,7 +104,18 @@ class ReplaceWithRestCommand extends EditCommand {
   final Measure measure;
   final List<MusicalEvent> events;
 
-  final List<Rest> _rests = [];
+  /// The rest each note is replaced by.
+  final Map<Chord, Rest> _rests = {};
+
+  /// Each event that was removed with the place it had in the measure, first
+  /// place first.
+  List<(int, MusicalEvent)> _removed = const [];
+
+  /// The tuplets that begin or end on a note that was replaced, with the
+  /// events they began and ended on before.
+  List<(Tuplet, MusicalEvent, MusicalEvent)> _tupletsMovedToRests = const [];
+
+  _SpannersOfRemovedEvents? _spanners;
 
   @override
   String get label => 'Delete note';
@@ -86,33 +124,124 @@ class ReplaceWithRestCommand extends EditCommand {
   void apply(Score score) {
     if (_rests.isEmpty) {
       for (final event in events) {
-        if (event is Chord) {
-          _rests.add(
-            Rest(
-              position: event.position,
-              rhythm: event.rhythm,
-              voice: event.voice,
-              staff: event.staff,
-            ),
+        if (event is Chord && !event.isGrace) {
+          _rests[event] = Rest(
+            position: event.position,
+            rhythm: event.rhythm,
+            voice: event.voice,
+            staff: event.staff,
           );
         }
       }
     }
-    for (final event in events) {
-      measure.remove(event);
+    _removed = [
+      for (final (index, event) in measure.events.indexed)
+        if (events.contains(event)) (index, event),
+    ];
+    // A rest takes the place its note had in the measure.
+    for (final (index, event) in _removed.reversed) {
+      final rest = _rests[event];
+      if (rest == null) {
+        measure.events.removeAt(index);
+      } else {
+        measure.events[index] = rest;
+      }
     }
-    for (final rest in _rests) {
-      measure.add(rest);
+
+    final part = score.parts
+        .where((part) => part.measures.contains(measure))
+        .firstOrNull;
+    if (part == null) return;
+    _tupletsMovedToRests = [
+      for (final tuplet in part.spanners.whereType<Tuplet>())
+        if (_rests.containsKey(tuplet.start) || _rests.containsKey(tuplet.end))
+          (tuplet, tuplet.start, tuplet.end),
+    ];
+    for (final (tuplet, start, end) in _tupletsMovedToRests) {
+      tuplet
+        ..start = _rests[start] ?? start
+        ..end = _rests[end] ?? end;
     }
+    _spanners = _SpannersOfRemovedEvents.takenOutOf(part, events.toSet());
   }
 
   @override
   void revert(Score score) {
-    for (final rest in _rests) {
+    for (final rest in _rests.values) {
       measure.remove(rest);
     }
-    for (final event in events) {
-      measure.add(event);
+    for (final (index, event) in _removed) {
+      measure.events.insert(index.clamp(0, measure.events.length), event);
+    }
+    for (final (tuplet, start, end) in _tupletsMovedToRests) {
+      tuplet
+        ..start = start
+        ..end = end;
+    }
+    _spanners?.putBack();
+  }
+}
+
+/// The spanners a part gave up with the events they began or ended on, and
+/// what the notes at their other ends said of the ties among them.
+class _SpannersOfRemovedEvents {
+  _SpannersOfRemovedEvents._(
+    this._part,
+    this._spannersBefore,
+    this._tiesOfNotesBefore,
+  );
+
+  /// Takes out of [part] the spanners that begin or end on one of [events].
+  ///
+  /// A note that was tied to one of them stays behind and is tied no longer:
+  /// left saying that it is, it would be written with half a tie.
+  factory _SpannersOfRemovedEvents.takenOutOf(
+    Part part,
+    Set<MusicalEvent> events,
+  ) {
+    final spannersBefore = [...part.spanners];
+    final tiesOfNotesBefore = <Note, (TieState, bool)>{};
+    for (final spanner in spannersBefore) {
+      final startIsRemoved = events.contains(spanner.start);
+      final endIsRemoved = events.contains(spanner.end);
+      if (!startIsRemoved && !endIsRemoved) continue;
+      part.spanners.remove(spanner);
+      if (spanner is! Tie || startIsRemoved == endIsRemoved) continue;
+
+      final kept = startIsRemoved ? spanner.end : spanner.start;
+      if (kept is! Chord) continue;
+      final note = kept.notes.elementAtOrNull(
+        startIsRemoved ? spanner.endNoteIndex : spanner.startNoteIndex,
+      );
+      if (note == null) continue;
+      tiesOfNotesBefore.putIfAbsent(note, () => (note.tie, note.tied));
+      note.tie = switch ((note.tie, startIsRemoved)) {
+        // The tie into the note went, and one out of it stays.
+        (TieState.stop, true) => TieState.none,
+        (TieState.stopStart, true) => TieState.start,
+        // The tie out of the note went, and one into it stays.
+        (TieState.start, false) => TieState.none,
+        (TieState.stopStart, false) => TieState.stop,
+        (final unchanged, _) => unchanged,
+      };
+      if (note.tie == TieState.none) note.tied = false;
+    }
+    return _SpannersOfRemovedEvents._(part, spannersBefore, tiesOfNotesBefore);
+  }
+
+  final Part _part;
+  final List<Spanner> _spannersBefore;
+  final Map<Note, (TieState, bool)> _tiesOfNotesBefore;
+
+  void putBack() {
+    _part.spanners
+      ..clear()
+      ..addAll(_spannersBefore);
+    for (final MapEntry(key: note, value: (tie, tied))
+        in _tiesOfNotesBefore.entries) {
+      note
+        ..tie = tie
+        ..tied = tied;
     }
   }
 }
@@ -133,6 +262,10 @@ class SetDurationCommand extends EditCommand {
 
   RhythmicDuration? _previous;
 
+  /// Whether the rest filled its measure before it was given a length of its
+  /// own, which is the other half of how long it was.
+  bool? _previousIsMeasureRest;
+
   @override
   String get label => 'Change duration';
 
@@ -144,6 +277,7 @@ class SetDurationCommand extends EditCommand {
         chord.rhythm = rhythm;
       case final Rest rest:
         _previous ??= rest.rhythm;
+        _previousIsMeasureRest ??= rest.isMeasureRest;
         rest.rhythm = rhythm;
         rest.isMeasureRest = false;
     }
@@ -158,6 +292,7 @@ class SetDurationCommand extends EditCommand {
         chord.rhythm = previous;
       case final Rest rest:
         rest.rhythm = previous;
+        rest.isMeasureRest = _previousIsMeasureRest ?? rest.isMeasureRest;
     }
   }
 }
@@ -423,17 +558,28 @@ class DeleteMeasuresCommand extends EditCommand {
 
   final Map<String, List<Measure>> _removed = {};
 
+  List<_SpannersOfRemovedEvents> _spanners = const [];
+
   @override
   String get label => count == 1 ? 'Delete measure' : 'Delete $count measures';
 
   @override
   void apply(Score score) {
+    final spanners = <_SpannersOfRemovedEvents>[];
     for (final part in score.parts) {
       final end = (index + count).clamp(0, part.measures.length);
       final start = index.clamp(0, end);
-      _removed[part.id] = part.measures.sublist(start, end);
+      final removed = part.measures.sublist(start, end);
+      _removed[part.id] = removed;
       part.measures.removeRange(start, end);
+      // What began or ended in a measure that is gone has only one end left.
+      spanners.add(
+        _SpannersOfRemovedEvents.takenOutOf(part, {
+          for (final measure in removed) ...measure.events,
+        }),
+      );
     }
+    _spanners = spanners;
     _renumber(score);
   }
 
@@ -442,6 +588,9 @@ class DeleteMeasuresCommand extends EditCommand {
     for (final part in score.parts) {
       final removed = _removed[part.id] ?? const <Measure>[];
       part.measures.insertAll(index.clamp(0, part.measures.length), removed);
+    }
+    for (final spanners in _spanners) {
+      spanners.putBack();
     }
     _renumber(score);
   }

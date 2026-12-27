@@ -409,9 +409,11 @@ class _MusicScoreEditorState extends State<MusicScoreEditor> {
     final event = entry.event;
 
     final text = switch (entry.kind) {
+      // All that is sung to the note, as it is printed: where two syllables
+      // share it, both and the sign between them.
       _EntryKind.lyric =>
         event is Chord
-            ? _actions.lyricOf(event, verse: entry.verse)?.text ?? ''
+            ? _actions.lyricOf(event, verse: entry.verse)?.printedText ?? ''
             : '',
       _EntryKind.chord => _chordSymbolOf(event)?.symbol ?? '',
     };
@@ -479,7 +481,7 @@ class _MusicScoreEditorState extends State<MusicScoreEditor> {
       case _EntryKind.lyric:
         if (event is! Chord) return;
         final existing = _actions.lyricOf(event, verse: entry.verse);
-        if (text == (existing?.text ?? '')) return;
+        if (text == (existing?.printedText ?? '')) return;
         _actions.setLyric(
           text,
           verse: entry.verse,

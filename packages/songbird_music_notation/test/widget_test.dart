@@ -335,6 +335,58 @@ void main() {
     );
   });
 
+  testWidgets('the editor opens two syllables sung to one note '
+      'as they are printed, and keeps them both', (tester) async {
+    // "Glo-ri-a in": the "a" and the "in" under one note, joined by a sign.
+    // The field was filled with the first of them alone, and a correction
+    // of it was stored as the whole of what is sung there: the second
+    // syllable was gone from the page and from the file.
+    String note(String step, String lyric) =>
+        '''
+<note><pitch><step>$step</step><octave>5</octave></pitch>
+  <duration>1</duration><voice>1</voice><type>quarter</type>
+  <lyric number="1">$lyric</lyric></note>''';
+    controller.replaceScore(
+      const MusicXmlReader().read('''
+<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>S</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions>
+      <time><beats>4</beats><beat-type>4</beat-type></time>
+      <clef><sign>G</sign><line>2</line></clef></attributes>
+    ${note('C', '<syllabic>begin</syllabic><text>glo</text>')}
+    ${note('D', '<syllabic>middle</syllabic><text>ri</text>')}
+    ${note('E', '<syllabic>end</syllabic><text>a</text><elision>\u203F</elision><syllabic>single</syllabic><text>in</text>')}
+    ${note('C', '<syllabic>begin</syllabic><text>ex</text>')}
+  </measure></part>
+</score-partwise>'''),
+    );
+    await tester.pumpWidget(wrap(MusicScoreEditor(controller: controller)));
+    await tester.pumpAndSettle();
+
+    final third = controller.score.parts.first.chords.elementAt(2);
+    final words = controller
+        .layoutFor(900 - 32)
+        .boundsWhere(
+          (element) =>
+              element.role == ElementRole.lyric &&
+              identical(element.owner, third),
+        )!;
+    await doubleTapAt(tester, words.center);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'a\u203Fin',
+    );
+
+    await tester.enterText(find.byType(TextField), 'A\u203Fin ');
+    await tester.pumpAndSettle();
+    final sung = third.lyrics.single;
+    expect(sung.text, 'A');
+    expect(sung.joinedSyllables.map((syllable) => syllable.text), ['in']);
+    expect(sung.printedText, 'A\u203Fin');
+  });
+
   testWidgets('double-clicking a chord symbol opens it for editing', (
     tester,
   ) async {

@@ -148,8 +148,17 @@ class MusicXmlDocument {
   }
 
   /// The document as MusicXML text.
-  String toXmlString({bool pretty = true}) =>
-      toXmlDocument().toXmlString(pretty: pretty, indent: '  ');
+  ///
+  /// [pretty] gives every element a line of its own. The text of an element
+  /// is left as it is: the two spaces between two words of an expression
+  /// mark, or the line break in a credit, are part of what the score says.
+  String toXmlString({bool pretty = true}) => toXmlDocument().toXmlString(
+    pretty: pretty,
+    indent: '  ',
+    preserveWhitespace: (node) =>
+        node.children.isNotEmpty &&
+        node.children.every((child) => child is XmlText),
+  );
 
   /// The document as a compressed `.mxl` container.
   Uint8List toCompressedBytes({String scoreFileName = 'score.musicxml'}) {

@@ -111,6 +111,7 @@ class GlyphElement extends LayoutElement {
     super.color,
     required this.size,
     required this.aboveOrigin,
+    this.leftOfOrigin = 0,
     this.rotation = 0,
     super.source,
     super.owner,
@@ -146,6 +147,15 @@ class GlyphElement extends LayoutElement {
   /// number came to be written across a G clef and a segno across a fermata.
   final double aboveOrigin;
 
+  /// How far the ink reaches to the left of the point the glyph is drawn
+  /// from.
+  ///
+  /// Nothing for most glyphs, which begin at their origin. A glyph the font
+  /// centres on it, as it does the strokes of a tremolo on their stem, has
+  /// half its width there, and a box that began at the origin would be half
+  /// beside the ink.
+  final double leftOfOrigin;
+
   /// How far the glyph is turned about the point it is drawn from, clockwise
   /// in radians.
   ///
@@ -158,7 +168,7 @@ class GlyphElement extends LayoutElement {
 
   @override
   Rect get bounds => Rect.fromLTWH(
-    origin.dx,
+    origin.dx - leftOfOrigin,
     origin.dy - aboveOrigin,
     size.width,
     size.height,

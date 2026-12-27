@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:songbird_music_notation/songbird_music_notation.dart';
@@ -159,6 +161,27 @@ void main() {
     }
   });
 
+  test('a direction that prints nothing does not keep its part', () {
+    // The end of a hairpin, of an 8va or of a bracket is drawn with what it
+    // ends, from the line that began on; and a pedal mark is not drawn.
+    for (final type in const <DirectionType>[
+      WedgeDirection(WedgeType.stop),
+      OctaveShiftDirection(OctaveShiftType.stop),
+      BracketDirection(BracketType.stop),
+      PedalDirection(PedalType.stop),
+    ]) {
+      final score = duet();
+      score.parts.first.measures[1].add(
+        Direction(position: Fraction.zero, types: [type]),
+      );
+      expect(
+        stavesIn(engrave(score))[1],
+        ['Piano', 'Piano'],
+        reason: 'kept for a ${type.runtimeType} that ends something',
+      );
+    }
+  });
+
   test('a note that is not printed does not keep its part', () {
     final score = duet();
     final measure = score.parts.first.measures[1];
@@ -171,6 +194,39 @@ void main() {
       ),
     );
     expect(stavesIn(engrave(score))[1], ['Piano', 'Piano']);
+  });
+
+  test('the music begins after the keys of the parts that are there', () {
+    // A clarinet in seven sharps beside a piano in none. In the system the
+    // clarinet is left out of, the piano begins where it would in a score of
+    // its own, not after the room of a key signature that is not printed.
+    Score scoreOf({required bool withClarinet}) {
+      final clarinet = partOf('Clarinet', [true, false]);
+      clarinet.measures.first.attributes.keys[allStaves] = const KeySignature(
+        fifths: 7,
+      );
+      return Score(
+        parts: [
+          if (withClarinet) clarinet,
+          partOf('Piano', [true, true]),
+        ],
+      );
+    }
+
+    double firstNoteOf(SystemLayout system) => system.staves.last.elements
+        .where((element) => element.role == ElementRole.notehead)
+        .map((element) => element.bounds.left)
+        .reduce(math.min);
+
+    final both = engrave(scoreOf(withClarinet: true));
+    final alone = engrave(scoreOf(withClarinet: false));
+    expect(stavesIn(both)[1], ['Piano']);
+    expect(firstNoteOf(both.systems[1]), firstNoteOf(alone.systems[1]));
+    // With the clarinet in it, the key is what the music waits for.
+    expect(
+      firstNoteOf(both.systems[0]),
+      greaterThan(firstNoteOf(alone.systems[0]) + 5),
+    );
   });
 
   test('a part is named in full in the first system it is in', () {

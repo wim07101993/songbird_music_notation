@@ -285,6 +285,48 @@ ${[for (var number = 2; number <= 12; number++) '<measure number="$number">$rest
       );
     });
 
+    test('it ends at a rest with a fermata over it', () {
+      // The one measure the players hold is the one they have to see, and
+      // the bar of a multi-measure rest has no place for a fermata.
+      const held = '''
+<note><rest measure="yes"/><duration>16</duration><voice>1</voice>
+  <notations><fermata type="upright"/></notations></note>''';
+      final staff = LayoutEngine(font: font)
+          .layout(
+            scoreOfMeasures('''
+<measure number="1">${restOf(4)}$restMeasureXml</measure>
+<measure number="2">$restMeasureXml</measure>
+<measure number="3">$held</measure>
+<measure number="4">$restMeasureXml</measure>
+'''),
+            width: 200,
+          )
+          .systems
+          .single
+          .staves
+          .single;
+      expect(countsOver(staff), [2]);
+      expect(
+        staff.elements.where((e) => e.role == ElementRole.fermata),
+        hasLength(1),
+      );
+    });
+
+    test('it is found in a second block of attributes', () {
+      // A file may state the key and the metre in one block at the head of
+      // a measure, and that the measure begins a rest in the next.
+      expect(
+        countsOf('''
+<measure number="1">${attributesXml()}
+  <attributes>${multipleRest}3</multiple-rest></measure-style></attributes>
+  $restMeasureXml</measure>
+<measure number="2">$restMeasureXml</measure>
+<measure number="3">$restMeasureXml</measure>
+'''),
+        [3],
+      );
+    });
+
     test('a measure with notes in it is never hidden', () {
       // A file that says "two" over a measure someone plays in is wrong
       // about the two, not about the notes.
@@ -296,6 +338,27 @@ ${[for (var number = 2; number <= 12; number++) '<measure number="$number">$rest
         isEmpty,
       );
     });
+  });
+
+  test('a point past the end of a line that ends in such a rest '
+      'is in the measure the bar is drawn in', () {
+    final system = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1">${attributesXml()}$notes</measure>
+<measure number="2">
+  <attributes>${multipleRest}3</multiple-rest></measure-style></attributes>
+  $restMeasureXml</measure>
+<measure number="3">$restMeasureXml</measure>
+<measure number="4">$restMeasureXml</measure>
+'''),
+          width: 120,
+        )
+        .systems
+        .single;
+    // Not the last of the three, which is not printed and has no width.
+    final past = system.measureAtX(system.left + system.width + 5);
+    expect(past!.index, 1);
   });
 
   test('the measures of a score are hidden only where every part rests', () {

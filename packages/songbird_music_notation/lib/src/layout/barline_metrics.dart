@@ -60,7 +60,8 @@ class BarlineMetrics {
   /// ordinary one as well leaves a thin line, a gap, and then the repeat.
   ///
   /// Anything the source asked for by name — a double bar, a closing repeat —
-  /// is kept and drawn, and the two stand side by side.
+  /// is kept and drawn, and the two stand side by side: but for a double bar
+  /// before an opening repeat, see [doubleBarSharesStrokeWithRepeatAfter].
   static bool yieldsToNext(Part part, int index) {
     final own = index < part.measures.length
         ? part.measures[index].rightBarline
@@ -90,6 +91,23 @@ class BarlineMetrics {
         previous.style != BarStyle.none;
   }
 
+  /// Whether the double bar closing measure [index] has its second line in
+  /// the heavy stroke of the repeat that opens the measure after it.
+  ///
+  /// The two are one sign where they meet inside a system, as a closing
+  /// repeat and an opening one are: the first line of the double bar, the
+  /// heavy stroke where its second line would be, the thin stroke and the
+  /// dots. Each drawn whole, they were four strokes in a row with the same
+  /// white between every two, which reads as neither.
+  static bool doubleBarSharesStrokeWithRepeatAfter(Part part, int index) {
+    if (index < 0 || index + 1 >= part.measures.length) return false;
+    final own = part.measures[index].rightBarline;
+    if (own == null || own.repeat != null) return false;
+    if (own.style != BarStyle.lightLight) return false;
+    return part.measures[index + 1].leftBarline?.repeat?.direction ==
+        RepeatDirection.forward;
+  }
+
   /// The air between the barline closing the measure before [index] and that
   /// measure's own opening barline.
   ///
@@ -100,8 +118,12 @@ class BarlineMetrics {
   /// A closing repeat and an opening one are a single sign, with the thick
   /// stroke shared between them: the opening one reaches back over the stroke
   /// the closing one ended on, and the air is that much less than nothing.
+  ///
+  /// A double bar gives its second line to the opening repeat, which then
+  /// stands on the measure line with no air before it.
   static double separationBefore(Part part, int index, EngravingStyle style) {
     if (index <= 0 || index >= part.measures.length) return 0;
+    if (doubleBarSharesStrokeWithRepeatAfter(part, index - 1)) return 0;
     final previous = part.measures[index - 1].rightBarline;
     if (previous?.repeat?.direction == RepeatDirection.backward &&
         part.measures[index].leftBarline?.repeat?.direction ==

@@ -1,5 +1,6 @@
 import 'package:songbird_score/src/model/event.dart';
 import 'package:songbird_score/src/model/notations.dart';
+import 'package:songbird_score/src/theory/duration.dart';
 import 'package:songbird_score/src/theory/fraction.dart';
 
 /// The dynamic marks MusicXML names explicitly.
@@ -116,20 +117,25 @@ class MetronomeDirection extends DirectionType {
     required this.beatUnit,
     this.beatUnitDots = 0,
     this.perMinute,
+    this.perMinuteText,
     this.secondBeatUnit,
     this.secondBeatUnitDots = 0,
     this.parentheses = false,
   });
 
-  /// The note value on the left of the equals sign, as a MusicXML type name.
-  final String beatUnit;
+  /// The note value on the left of the equals sign.
+  final NoteType beatUnit;
   final int beatUnitDots;
 
   /// The tempo in beats per minute, when the right side is a number.
   final double? perMinute;
 
+  /// What stands right of the equals sign when it is not a number: `c. 120`,
+  /// `132-144`.
+  final String? perMinuteText;
+
   /// The note value on the right, for a metric modulation.
-  final String? secondBeatUnit;
+  final NoteType? secondBeatUnit;
   final int secondBeatUnitDots;
 
   final bool parentheses;

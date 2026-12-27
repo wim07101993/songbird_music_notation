@@ -1,3 +1,4 @@
+import 'package:songbird_score/src/analysis/direction_spans.dart';
 import 'package:songbird_score/src/model/attributes.dart';
 import 'package:songbird_score/src/model/event.dart';
 import 'package:songbird_score/src/model/measure.dart';
@@ -48,12 +49,15 @@ class AccidentalResolver {
   /// The accidental to print for [pitch], or `null` for none.
   ///
   /// Pass [tiedFrom] when the note continues a tie, which suppresses the
-  /// symbol even though the alteration is still unusual.
+  /// symbol even though the alteration is still unusual. Such a note says
+  /// nothing to the measure it is held into either: the same pitch struck
+  /// again there has its accidental printed, as if the held one were not
+  /// there.
   ResolvedAccidental? resolve(Pitch pitch, {bool tiedFrom = false}) {
     final position = pitch.diatonicValue;
     final expected = _measureState[position] ?? _key.alterationFor(pitch.step);
-    _measureState[position] = pitch.alter;
     if (tiedFrom) return null;
+    _measureState[position] = pitch.alter;
     if (pitch.alter == expected) return null;
     final type = AccidentalType.forAlteration(pitch.alter);
     if (type == null) return null;
@@ -70,10 +74,17 @@ class AccidentalResolver {
   /// Each staff is resolved separately because accidentals do not carry across
   /// staves, and each is walked in time order so that a later note in the
   /// measure sees the earlier ones.
+  ///
+  /// An accidental holds for the line or space it is printed on, and under an
+  /// 8va that is an octave below where the note sounds: the sharp on a
+  /// written F is still in force for the F under the line that is drawn on
+  /// the same line of the staff. [spans] are the lines of the measure's part;
+  /// without them every note is taken to be written where it sounds.
   static void applyTo(
     Measure measure, {
     required MusicalContext context,
     Set<Note>? tiedContinuations,
+    DirectionSpans? spans,
   }) {
     final resolvers = <int, AccidentalResolver>{};
     for (final event in measure.eventsInOrder) {
@@ -82,17 +93,22 @@ class AccidentalResolver {
         event.staff,
         () => AccidentalResolver(key: context.keyFor(event.staff)),
       );
+      final octavesBelow = spans?.octavesWrittenBelowSounding(event) ?? 0;
       for (final note in event.sortedNotes) {
         final pitch = note.pitch;
         if (pitch == null) continue;
+        final written = pitch.copyWith(octave: pitch.octave - octavesBelow);
         if (note.accidental != null) {
-          resolver.observe(pitch);
+          resolver.observe(written);
           continue;
         }
         final resolved = resolver.resolve(
-          pitch,
+          written,
+          // A note that ends one tie and starts the next continues one just
+          // as much as a note that only ends it.
           tiedFrom:
-              tiedContinuations?.contains(note) ?? note.tie == TieState.stop,
+              tiedContinuations?.contains(note) ??
+              (note.tie == TieState.stop || note.tie == TieState.stopStart),
         );
         if (resolved != null) note.accidental = Accidental(resolved.type);
       }

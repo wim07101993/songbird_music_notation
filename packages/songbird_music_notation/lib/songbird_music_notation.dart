@@ -32,8 +32,6 @@ export 'src/layout/glyphs.dart';
 export 'src/layout/layout_elements.dart';
 export 'src/layout/layout_engine.dart';
 export 'src/layout/score_layout.dart';
-export 'src/layout/spacing.dart';
-export 'src/layout/staff_builder.dart' show StaffMeasure;
 export 'src/layout/staff_geometry.dart';
 export 'src/painting/bravura.dart';
 export 'src/painting/score_painter.dart';

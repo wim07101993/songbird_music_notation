@@ -4,6 +4,7 @@ import 'package:songbird_score/demo.dart';
 import 'package:songbird_score/songbird_score.dart';
 
 import 'support/showcase.dart';
+import 'support/snippet.dart';
 
 /// Braces, brackets, barlines, endings and the rest of the furniture
 /// a system is built from.
@@ -235,6 +236,13 @@ void main() {
       // A left barline carrying nothing but a volta's start is not one of
       // these: it has no strokes of its own to stand on the measure line.
       if (measure.leftBarline?.repeat == null) continue;
+      // Nor is one that follows a barline the measure before it asked for
+      // by name, which is drawn before it: the test after this one is about
+      // a double bar there.
+      final before = slot.index == 0
+          ? null
+          : staff.part.measures[slot.index - 1].rightBarline;
+      if (before != null && before.style != BarStyle.regular) continue;
       checked++;
 
       final strokes =
@@ -264,6 +272,106 @@ void main() {
       expect(strokes.first.bounds.left, closeTo(slot.left, 0.02));
     }
     expect(checked, greaterThan(0), reason: 'the score has an opening repeat');
+  });
+
+  test('a double bar and the repeat that opens the measure after it '
+      'share a stroke', () {
+    // Two signs at one barline are one sign, as a closing and an opening
+    // repeat are: the first line of the double bar, and the heavy stroke of
+    // the repeat where its second line would be. Each drawn whole, they
+    // were four strokes with the same white between every two.
+    final system = wide.systems.single;
+    final measures = system.staves.first.part.measures;
+    final slot = system.measures.firstWhere(
+      (slot) =>
+          slot.index > 0 &&
+          measures[slot.index].leftBarline?.repeat?.direction ==
+              RepeatDirection.forward &&
+          measures[slot.index - 1].rightBarline?.style == BarStyle.lightLight,
+    );
+    for (final staff in system.staves) {
+      final strokes =
+          staff.elements
+              .whereType<LineElement>()
+              .where(
+                (element) =>
+                    element.role == ElementRole.barline &&
+                    element.bounds.left >= slot.left - 3 &&
+                    element.bounds.left < slot.left + 3,
+              )
+              .toList()
+            ..sort((a, b) => a.bounds.left.compareTo(b.bounds.left));
+      expect(strokes, hasLength(3));
+      final [first, heavy, light] = strokes;
+      expect(heavy.thickness, greaterThan(first.thickness));
+      expect(light.thickness, first.thickness);
+      // The repeat stands on the measure line, as it does with no double
+      // bar before it, and the line before it is as far from the heavy
+      // stroke as the one after it.
+      expect(heavy.bounds.left, closeTo(slot.left, 0.02));
+      final whiteBefore = heavy.bounds.left - first.bounds.right;
+      expect(whiteBefore, greaterThan(0.1));
+      expect(
+        whiteBefore,
+        closeTo(light.bounds.left - heavy.bounds.right, 0.02),
+      );
+
+      // And the dots of the repeat after all three.
+      final dots = staff.elements.whereType<GlyphElement>().where(
+        (element) =>
+            element.glyph == NotationGlyphs.repeatDots &&
+            element.bounds.left >= slot.left &&
+            element.bounds.left < slot.left + 3,
+      );
+      expect(dots, isNotEmpty);
+      for (final dot in dots) {
+        expect(dot.bounds.left, greaterThan(light.bounds.right));
+      }
+    }
+  });
+
+  test('a double bar at the end of a line is whole '
+      'when the next line opens with a repeat', () {
+    // There the two are not side by side, and neither stands in for a part
+    // of the other.
+    final systems = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('C5', type: 'whole', duration: 16)}
+  <barline location="right"><bar-style>light-light</bar-style></barline>
+</measure>
+<measure number="2"><print new-system="yes"/>
+  <barline location="left"><bar-style>heavy-light</bar-style>
+    <repeat direction="forward"/></barline>
+  ${noteXml('C5', type: 'whole', duration: 16)}
+</measure>
+'''),
+          width: 80,
+        )
+        .systems;
+    expect(systems, hasLength(2));
+    List<LineElement> strokesOf(SystemLayout system) =>
+        system.staves.single.elements
+            .whereType<LineElement>()
+            .where((element) => element.role == ElementRole.barline)
+            .toList()
+          ..sort((a, b) => a.bounds.left.compareTo(b.bounds.left));
+
+    final closing = strokesOf(systems.first);
+    expect(closing, hasLength(2));
+    expect(closing.first.thickness, closing.last.thickness);
+    expect(
+      closing.last.bounds.right,
+      closeTo(systems.first.measures.single.right, 0.02),
+    );
+
+    final opening = strokesOf(systems.last);
+    expect(opening.first.thickness, greaterThan(opening[1].thickness));
+    expect(
+      opening.first.bounds.left,
+      lessThan(systems.last.measures.single.musicLeft),
+    );
   });
 
   test('a glyph reports the box the font gives it', () {
@@ -641,6 +749,146 @@ void main() {
           closeTo(staff.geometry.lineY(clef.line), 0.01),
         );
       }
+    }
+  });
+
+  group('a system that ends before a measure with a barline of its own', () {
+    // Two measures of one whole note, a line each unless they are asked to
+    // share one.
+    ScoreLayout twoMeasures(
+      Barline openingTheSecond, {
+      int staves = 1,
+      int perLine = 1,
+    }) {
+      final part = Part(id: 'P1', name: 'Piano');
+      for (var i = 0; i < 2; i++) {
+        final measure = Measure(number: '${i + 1}');
+        if (i == 0) {
+          measure.attributes
+            ..time = TimeSignature.simple(4, 4)
+            ..staves = staves
+            ..clefs[1] = Clef.treble;
+          if (staves == 2) measure.attributes.clefs[2] = Clef.bass;
+        }
+        for (var staff = 1; staff <= staves; staff++) {
+          measure.add(
+            Chord(
+              position: Fraction.zero,
+              rhythm: const RhythmicDuration(NoteType.whole),
+              staff: staff,
+              notes: [Note(pitch: Pitch.parse(staff == 1 ? 'G4' : 'C3'))],
+            ),
+          );
+        }
+        part.measures.add(measure);
+      }
+      part.measures[1].leftBarline = openingTheSecond;
+      final built = LayoutEngine(
+        font: font,
+        style: EngravingStyle.fromFont(
+          font,
+        ).copyWith(measuresPerSystem: perLine),
+      ).layout(Score(parts: [part]), width: 100);
+      expect(built.systems, hasLength(2 ~/ perLine));
+      return built;
+    }
+
+    List<LineElement> barlinesOf(Iterable<LayoutElement> elements) => [
+      for (final element in elements)
+        if (element is LineElement && element.role == ElementRole.barline)
+          element,
+    ];
+
+    final openingRepeat = Barline(
+      location: BarlineLocation.left,
+      style: BarStyle.heavyLight,
+      repeat: const Repeat(direction: RepeatDirection.forward),
+    );
+    final voltaStart = Barline(
+      location: BarlineLocation.left,
+      ending: const Ending(numbers: [1], type: EndingType.start),
+    );
+
+    for (final (name, opening) in [
+      ('a repeat', openingRepeat),
+      ('a volta', voltaStart),
+    ]) {
+      test('still ends in a barline when that measure opens with $name', () {
+        // A closing barline gives way to the one that opens the measure after
+        // it, and it gave way to one on the next line as well.
+        final first = twoMeasures(opening).systems.first;
+        final closing = barlinesOf(first.staves.single.elements);
+        expect(closing, hasLength(1));
+        expect(
+          closing.single.from.dx,
+          closeTo(first.measures.single.right, 0.2),
+        );
+      });
+    }
+
+    test('does not have the plain barline of a volta '
+        'drawn at the head of the next', () {
+      // It is there to hang the bracket on. With no measure before it on its
+      // line it has nothing to divide, and it was drawn in front of the clef.
+      final second = twoMeasures(voltaStart).systems.last;
+      final slot = second.measures.single;
+      final beforeTheMusic = barlinesOf(
+        second.staves.single.elements,
+      ).where((stroke) => stroke.from.dx < slot.musicLeft);
+      expect(beforeTheMusic, isEmpty);
+    });
+
+    test('has the same barlines between its staves as on them', () {
+      List<String> placesOf(Iterable<LayoutElement> elements) => [
+        for (final stroke in barlinesOf(elements))
+          // Leaving out the line down the left of the system, which is the
+          // system's and not a measure's.
+          if (stroke.from.dx > 0.01) stroke.from.dx.toStringAsFixed(3),
+      ]..sort();
+
+      for (final opening in [openingRepeat, voltaStart]) {
+        // On two lines, and on one, where the volta's plain barline gives way
+        // to the one before it and a stroke was still drawn across the gap.
+        for (final perLine in [1, 2]) {
+          final built = twoMeasures(opening, staves: 2, perLine: perLine);
+          for (final system in built.systems) {
+            final between = placesOf(system.elements);
+            expect(between, placesOf(system.staves[0].elements));
+            expect(between, placesOf(system.staves[1].elements));
+          }
+        }
+      }
+    });
+  });
+
+  test('a staff of one line has barlines that are seen', () {
+    // A barline runs from the top line of its staff to the bottom one, and
+    // on the one line of a percussion part those are the same: nothing was
+    // drawn of it. It reaches a space to either side of the line.
+    final staff = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1"><attributes><divisions>4</divisions>
+  <time><beats>4</beats><beat-type>4</beat-type></time>
+  <clef><sign>percussion</sign></clef>
+  <staff-details><staff-lines>1</staff-lines></staff-details></attributes>
+  $restMeasureXml</measure>
+<measure number="2">$restMeasureXml</measure>
+'''),
+          width: 80,
+        )
+        .systems
+        .single
+        .staves
+        .single;
+    final barlines = staff.elements.whereType<LineElement>().where(
+      (element) => element.role == ElementRole.barline,
+    );
+    expect(barlines, isNotEmpty);
+    final line = staff.geometry.lineY(1);
+    for (final barline in barlines) {
+      expect(barline.from.dy, line - 1);
+      expect(barline.to.dy, line + 1);
     }
   });
 }

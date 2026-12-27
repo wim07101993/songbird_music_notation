@@ -4,7 +4,8 @@ import 'package:songbird_score/src/model/part.dart';
 import 'package:songbird_score/src/theory/fraction.dart';
 
 /// A stretch of a part that one direction opens and a later one closes: the
-/// reach of an 8va line, or of the bracket written after a barré.
+/// reach of an 8va line, of the bracket written after a barré, or of a
+/// hairpin.
 class DirectionSpan {
   const DirectionSpan({
     required this.start,
@@ -20,7 +21,7 @@ class DirectionSpan {
   final Direction start;
 
   /// Which of the things [start] says is the one that opens it: an
-  /// [OctaveShiftDirection] or a [BracketDirection].
+  /// [OctaveShiftDirection], a [BracketDirection] or a [WedgeDirection].
   final DirectionType opening;
 
   /// Index of the measure [start] is written in.
@@ -44,7 +45,8 @@ class DirectionSpan {
   int get staff => start.staff;
 
   /// How many octaves lower than they sound the notes under it are written:
-  /// one for an 8va, minus one for an 8vb, nothing for a bracket.
+  /// one for an 8va, minus one for an 8vb, nothing for a bracket or a
+  /// hairpin.
   int get octavesWrittenBelowSounding => switch (opening) {
     OctaveShiftDirection(:final type, :final diatonicOffset) =>
       (type == OctaveShiftType.down ? 1 : -1) * (diatonicOffset ~/ 7),
@@ -63,13 +65,18 @@ class DirectionSpan {
   }
 }
 
-/// The 8va lines and brackets of one part, each start paired with its stop.
+/// The 8va lines, brackets and hairpins of one part, each start paired with
+/// its stop.
 ///
 /// MusicXML writes the two ends of such a line as two separate directions,
 /// often measures apart and on different systems. Paired once for the whole
 /// part, a staff can ask which lines pass through the measures it is drawing,
 /// and a note can ask whether one of them moves it — without either reading
 /// the part from its beginning to find out.
+///
+/// The two ends are paired by what the file says of them and not by where
+/// they are printed. The end of a hairpin need not say which side of the
+/// staff it is on, and is on the side its start is.
 class DirectionSpans {
   DirectionSpans(
     Part part,
@@ -143,6 +150,11 @@ class DirectionSpans {
               type == BracketType.stop,
               (BracketDirection, number, direction.staff),
             ),
+            WedgeDirection(:final type, :final number) => (
+              type == WedgeType.crescendo || type == WedgeType.diminuendo,
+              type == WedgeType.stop,
+              (WedgeDirection, number, direction.staff),
+            ),
             _ => (false, false, (Null, 0, 0)),
           };
           if (closes) {
@@ -205,6 +217,7 @@ class DirectionSpans {
         (type) => switch (type) {
           OctaveShiftDirection(:final type) => type == OctaveShiftType.stop,
           BracketDirection(:final type) => type == BracketType.stop,
+          WedgeDirection(:final type) => type == WedgeType.stop,
           _ => false,
         },
       );

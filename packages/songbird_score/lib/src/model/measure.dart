@@ -97,26 +97,52 @@ class Measure {
   /// the note it stands over. MusicXML places one of those at wherever the
   /// cursor has got to, so a tempo mark written after the note it belongs to
   /// is read back standing over the note after that one.
+  ///
+  /// Events that all of that leaves level keep the order they have in
+  /// [events]: a run of grace notes before one note is told apart by nothing
+  /// else. `List.sort` does not promise to keep it, and above thirty-two
+  /// elements it does not, so the place in [events] is the last thing compared.
   List<MusicalEvent> get eventsInOrder {
-    final sorted = [...events];
+    final sorted = events.indexed.toList();
     sorted.sort((a, b) {
-      final byTime = a.position.compareTo(b.position);
+      final byTime = a.$2.position.compareTo(b.$2.position);
       if (byTime != 0) return byTime;
-      final byStaff = a.staff.compareTo(b.staff);
+      final byStaff = a.$2.staff.compareTo(b.$2.staff);
       if (byStaff != 0) return byStaff;
-      final byVoice = a.voice.compareTo(b.voice);
+      final byVoice = a.$2.voice.compareTo(b.$2.voice);
       if (byVoice != 0) return byVoice;
-      final aWaits = a.duration.isPositive;
-      final bWaits = b.duration.isPositive;
-      if (aWaits == bWaits) return 0;
-      return aWaits ? 1 : -1;
+      final aWaits = a.$2.duration.isPositive;
+      final bWaits = b.$2.duration.isPositive;
+      if (aWaits != bWaits) return aWaits ? 1 : -1;
+      return a.$1.compareTo(b.$1);
     });
-    return sorted;
+    return [for (final (_, event) in sorted) event];
   }
 
   /// The voice numbers used in this measure, ascending.
   List<int> get voices {
     final result = events.map((e) => e.voice).toSet().toList()..sort();
+    return result;
+  }
+
+  /// The voices that print a note or a rest on [staff], ascending.
+  ///
+  /// These are the lines a reader sees share the staff, and so what decides
+  /// whether stems, rests, ties and slurs have to keep out of each other's
+  /// way. A hidden chord is no line to keep clear of. Neither is a direction
+  /// or a chord symbol: MusicXML gives one the voice of the last note read
+  /// before it, which need not be a voice of this staff at all.
+  List<int> printedVoicesOn(int staff) {
+    final result = <int>{
+      for (final event in events)
+        if (event.staff == staff &&
+            switch (event) {
+              Chord() => event.isPrinted,
+              Rest() => event.printObject,
+              _ => false,
+            })
+          event.voice,
+    }.toList()..sort();
     return result;
   }
 

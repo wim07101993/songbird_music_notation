@@ -32,7 +32,13 @@ class ScoreController extends ChangeNotifier {
        _zoom = zoom.clamp(minZoom, maxZoom),
        _font = font ?? SmuflFont.bravuraFallback {
     _editorSubscription = _editor.changes.listen((_) {
-      invalidateLayout();
+      // An edit made through the controller had its layout thrown away when
+      // it was made, and one asked for since is of the score as it is.
+      if (_ownEditsToBeAnnounced > 0) {
+        _ownEditsToBeAnnounced--;
+      } else {
+        invalidateLayout();
+      }
       notifyListeners();
     });
     // The controller loads the font itself rather than being handed one during
@@ -63,6 +69,10 @@ class ScoreController extends ChangeNotifier {
   final ScoreEditor _editor;
   late final StreamSubscription<ScoreChange> _editorSubscription;
 
+  /// How many of the edits made through the controller the editor has still
+  /// to announce: it says that the score has changed a moment after it has.
+  int _ownEditsToBeAnnounced = 0;
+
   EngravingStyle _style;
   double _baseStaffSpace;
   double _zoom;
@@ -74,6 +84,10 @@ class ScoreController extends ChangeNotifier {
   ScoreLayout? _layout;
   double? _layoutWidth;
   LayoutEngine? _engine;
+
+  /// The score as [_engine] measured it, which holds at any width: kept so
+  /// that a new width only has the score broken into lines again.
+  MeasuredScore? _measured;
 
   /// Parts the reader has hidden, by id.
   ///
@@ -118,7 +132,10 @@ class ScoreController extends ChangeNotifier {
   /// The score being shown.
   Score get score => _editor.score;
 
-  /// The edit history. Prefer [execute], [undo] and [redo] over reaching in.
+  /// The edit history. Prefer [execute], [undo] and [redo] over reaching in:
+  /// an edit made through the editor reaches the controller when the editor
+  /// announces it, which is a moment after it is made. Call
+  /// [invalidateLayout] to have a layout of it before then.
   ScoreEditor get editor => _editor;
 
   EngravingStyle get style => _style;
@@ -213,7 +230,9 @@ class ScoreController extends ChangeNotifier {
   set baseStaffSpace(double value) {
     if (_baseStaffSpace == value) return;
     _baseStaffSpace = value;
-    invalidateLayout();
+    // As with a zoom, only how wide the page is in staff spaces changes.
+    _layout = null;
+    _layoutWidth = null;
     notifyListeners();
   }
 
@@ -234,7 +253,9 @@ class ScoreController extends ChangeNotifier {
     // Zooming changes how many staff spaces fit across the viewport, so the
     // music reflows: fewer, larger measures per line. That is what a reader
     // expects from a continuous view, as opposed to magnifying a fixed page.
-    invalidateLayout();
+    // The score itself is as it was, so what was measured of it is kept.
+    _layout = null;
+    _layoutWidth = null;
     notifyListeners();
   }
 
@@ -391,12 +412,34 @@ class ScoreController extends ChangeNotifier {
   String? get redoLabel => _editor.redoLabel;
 
   /// Applies [command] and records it for undo.
-  void execute(EditCommand command, {bool merge = false}) =>
+  void execute(EditCommand command, {bool merge = false}) {
+    try {
       _editor.execute(command, merge: merge);
+      _ownEditsToBeAnnounced++;
+    } finally {
+      // At once, and not only when the editor's announcement arrives: a
+      // layout asked for before then is of the score as it is now. And
+      // whether the command went through or not: one that fails half way
+      // has changed the score as far as it came, and is never announced.
+      invalidateLayout();
+    }
+  }
 
-  void undo() => _editor.undo();
+  void undo() {
+    try {
+      if (_editor.undo()) _ownEditsToBeAnnounced++;
+    } finally {
+      invalidateLayout();
+    }
+  }
 
-  void redo() => _editor.redo();
+  void redo() {
+    try {
+      if (_editor.redo()) _ownEditsToBeAnnounced++;
+    } finally {
+      invalidateLayout();
+    }
+  }
 
   /// Replaces the score, discarding the history and the selection.
   void replaceScore(Score score) {
@@ -406,20 +449,25 @@ class ScoreController extends ChangeNotifier {
     // hide whichever of them happened to share an id with something hidden
     // before.
     _hiddenPartIds.clear();
-    _visibleScore = null;
     _editor.replaceScore(score);
+    _ownEditsToBeAnnounced++;
+    invalidateLayout();
   }
 
   // ----------------------------------------------------------------- layout
 
-  /// Throws away the cached layout, so the next frame recomputes it.
+  /// Throws away the cached layout and what was measured of the score, so
+  /// the next frame engraves it anew.
   ///
-  /// Called for you when the score, style or zoom changes; call it yourself
-  /// only after editing the score behind the controller's back.
+  /// Called for you when the score or the style changes; call it yourself
+  /// only after editing the score behind the controller's back. A zoom or a
+  /// new width does not call it: the score is as it was, and only broken
+  /// into lines again.
   void invalidateLayout() {
     _layout = null;
     _layoutWidth = null;
     _visibleScore = null;
+    _measured = null;
   }
 
   /// How still the width has to be before the deferred engraving happens.
@@ -480,6 +528,16 @@ class ScoreController extends ChangeNotifier {
       return cached;
     }
 
+    // A part read on its own is a different engraving from the score it came
+    // out of, so the score's own system breaks are let go of: kept, they leave
+    // a line of one measure where the full score had a page turn. Settled
+    // before the engine is taken, or the first engraving after a part is
+    // hidden is still made by the engine that follows the breaks.
+    if (_hiddenPartIds.isEmpty != _engineFollowsBreaks) {
+      _engineFollowsBreaks = _hiddenPartIds.isEmpty;
+      _engine = null;
+      _measured = null;
+    }
     final engine = _engine ??= LayoutEngine(
       font: _font,
       style: _style.copyWith(honourSystemBreaks: _engineFollowsBreaks),
@@ -489,15 +547,15 @@ class ScoreController extends ChangeNotifier {
     final drawn = _visibleScore ??= _hiddenPartIds.isEmpty
         ? score
         : score.withParts(visibleParts);
-    // A part read on its own is a different engraving from the score it came
-    // out of, so the score's own system breaks are let go of: kept, they leave
-    // a line of one measure where the full score had a page turn.
-    if (_hiddenPartIds.isEmpty != _engineFollowsBreaks) {
-      _engineFollowsBreaks = _hiddenPartIds.isEmpty;
-      _engine = null;
-    }
     final watch = Stopwatch()..start();
-    final layout = engine.layout(drawn, width: width);
+    // A score that was given a part or a measure behind the controller's
+    // back has no room measured for it, and is measured again: not every
+    // caller holds the controller to say so with.
+    final kept = _measured;
+    final measured = _measured = kept != null && kept.scoreHasKeptItsMeasures
+        ? kept
+        : engine.measure(drawn);
+    final layout = engine.layoutMeasured(measured, width: width);
     watch.stop();
     _lastLayoutDuration = watch.elapsed;
     _layout = layout;

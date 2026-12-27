@@ -1,3 +1,4 @@
+import 'package:songbird_score/src/model/event.dart';
 import 'package:songbird_score/src/model/measure.dart';
 import 'package:songbird_score/src/model/part.dart';
 import 'package:songbird_score/src/theory/interval.dart';
@@ -74,6 +75,82 @@ class ScoreMetadata {
   );
 }
 
+/// Words printed on a page of the score, outside the music: the title, the
+/// composer, a page number.
+class Credit {
+  Credit({
+    required this.words,
+    this.page = 1,
+    List<String>? types,
+  }) : types = types ?? [];
+
+  /// A credit of [text] and nothing said of where or how it is printed.
+  Credit.ofText(String text) : this(words: [CreditWords(text)]);
+
+  /// The page it is printed on, counting from 1.
+  int page;
+
+  /// What the credit is, as MusicXML names it: `title`, `subtitle`,
+  /// `composer`, `arranger`, `lyricist`, `rights`, `part name`,
+  /// `page number`. Several where one credit holds several of them, and
+  /// none where the file does not say.
+  List<String> types;
+
+  /// The stretches of words it is made of, each printed in its own place
+  /// and face.
+  List<CreditWords> words;
+
+  /// All of its words, one stretch after the other.
+  String get text => [for (final stretch in words) stretch.text].join();
+
+  Credit copy() => Credit(page: page, types: [...types], words: [...words]);
+}
+
+/// One stretch of the words of a [Credit], with where on the page it stands
+/// and how it is set.
+class CreditWords {
+  const CreditWords(
+    this.text, {
+    this.defaultX,
+    this.defaultY,
+    this.justify,
+    this.halign,
+    this.valign,
+    this.fontFamily,
+    this.fontSize,
+    this.fontWeight,
+    this.fontStyle,
+  });
+
+  final String text;
+
+  /// Where it stands, in tenths from the left and from the bottom of the
+  /// page.
+  final double? defaultX;
+  final double? defaultY;
+
+  /// How its lines are set against each other: `left`, `center` or `right`.
+  final String? justify;
+
+  /// Which point of it stands at [defaultX]: `left`, `center` or `right`.
+  final String? halign;
+
+  /// Which point of it stands at [defaultY]: `top`, `middle`, `bottom` or
+  /// `baseline`.
+  final String? valign;
+
+  final String? fontFamily;
+
+  /// The size of the type, in points.
+  final double? fontSize;
+
+  /// `bold`, or `normal`.
+  final String? fontWeight;
+
+  /// `italic`, or `normal`.
+  final String? fontStyle;
+}
+
 /// The relation between staff-space units and real-world size.
 ///
 /// MusicXML measures everything in tenths of a staff space, and `<scaling>`
@@ -143,6 +220,7 @@ class ScoreDefaults {
     this.pageLayout = const PageLayout(),
     this.systemLayout = const SystemLayoutDefaults(),
     this.staffDistance,
+    this.staffDistanceByStaff = const {},
     this.musicFont,
     this.wordFont,
     this.lyricFont,
@@ -152,8 +230,13 @@ class ScoreDefaults {
   final PageLayout pageLayout;
   final SystemLayoutDefaults systemLayout;
 
-  /// Distance between staves of the same part, in tenths.
+  /// Distance between staves of the same part, in tenths, where it is said
+  /// of no staff in particular.
   final double? staffDistance;
+
+  /// The distance above a staff that is said of that staff alone, in tenths,
+  /// by the number of the staff within its part.
+  final Map<int, double> staffDistanceByStaff;
 
   final String? musicFont;
   final String? wordFont;
@@ -167,7 +250,7 @@ class Score {
     List<Part>? parts,
     List<PartGroup>? partGroups,
     this.defaults = const ScoreDefaults(),
-    List<String>? credits,
+    List<Credit>? credits,
     this.version = '4.0',
   }) : metadata = metadata ?? ScoreMetadata(),
        parts = parts ?? [],
@@ -183,8 +266,8 @@ class Score {
 
   ScoreDefaults defaults;
 
-  /// Free text printed on the title page.
-  List<String> credits;
+  /// The words printed on the pages around the music.
+  List<Credit> credits;
 
   /// The MusicXML version the score came from.
   String version;
@@ -273,28 +356,52 @@ class Score {
     }
   }
 
-  Score copy() => Score(
-    metadata: metadata.copy(),
-    parts: [
-      for (final part in parts)
+  /// A score like this one that shares nothing with it: an edit of either
+  /// leaves the other as it was.
+  Score copy() {
+    final copies = <Part>[];
+    for (final part in parts) {
+      final measures = [for (final measure in part.measures) measure.copy()];
+      // A slur, a tie or a bracket of the copy runs between the copies of
+      // the notes it ran between.
+      final copyOf = Map<MusicalEvent, MusicalEvent>.identity();
+      for (final (index, measure) in part.measures.indexed) {
+        for (final (at, event) in measure.events.indexed) {
+          copyOf[event] = measures[index].events[at];
+        }
+      }
+      copies.add(
         Part(
           id: part.id,
           name: part.name,
           abbreviation: part.abbreviation,
           nameDisplay: part.nameDisplay,
           abbreviationDisplay: part.abbreviationDisplay,
-          measures: [for (final m in part.measures) m.copy()],
+          measures: measures,
           instruments: [...part.instruments],
           midiInstruments: [...part.midiInstruments],
+          spanners: [
+            for (final spanner in part.spanners)
+              if ((copyOf[spanner.start], copyOf[spanner.end]) case (
+                final start?,
+                final end?,
+              ))
+                spanner.copyBetween(start, end),
+          ],
           printName: part.printName,
           printAbbreviation: part.printAbbreviation,
         ),
-    ],
-    partGroups: [...partGroups],
-    defaults: defaults,
-    credits: [...credits],
-    version: version,
-  );
+      );
+    }
+    return Score(
+      metadata: metadata.copy(),
+      parts: copies,
+      partGroups: [...partGroups],
+      defaults: defaults,
+      credits: [for (final credit in credits) credit.copy()],
+      version: version,
+    );
+  }
 
   @override
   String toString() =>

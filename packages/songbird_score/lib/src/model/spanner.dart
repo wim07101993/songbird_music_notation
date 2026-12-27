@@ -28,6 +28,9 @@ abstract class Spanner {
 
   /// True once both endpoints are known.
   bool get isComplete => true;
+
+  /// A marking like this one that runs from [start] to [end].
+  Spanner copyBetween(MusicalEvent start, MusicalEvent end);
 }
 
 /// A slur joining two notes.
@@ -46,6 +49,16 @@ class Slur extends Spanner {
 
   /// Whether the curve is drawn whole or broken.
   LineStyle lineStyle;
+
+  @override
+  Slur copyBetween(MusicalEvent start, MusicalEvent end) => Slur(
+    start: start,
+    end: end,
+    number: number,
+    orientation: orientation,
+    placement: placement,
+    lineStyle: lineStyle,
+  );
 }
 
 /// A tie between two noteheads of the same pitch.
@@ -76,6 +89,95 @@ class Tie extends Spanner {
 
   /// Whether the curve is drawn whole or broken.
   LineStyle lineStyle;
+
+  @override
+  Tie copyBetween(MusicalEvent start, MusicalEvent end) => Tie(
+    start: start,
+    end: end,
+    startNoteIndex: startNoteIndex,
+    endNoteIndex: endNoteIndex,
+    orientation: orientation,
+    placement: placement,
+    lineStyle: lineStyle,
+  )..number = number;
+}
+
+/// A hammer-on: the second of two notes on one string is sounded by a finger
+/// of the stopping hand coming down on it, without the string being struck
+/// again.
+class HammerOn extends Spanner {
+  HammerOn({
+    required super.start,
+    required super.end,
+    required this.startNoteIndex,
+    required this.endNoteIndex,
+    super.number,
+    this.text,
+    this.placement,
+  });
+
+  /// Index into the starting chord's `notes`.
+  final int startNoteIndex;
+
+  /// Index into the ending chord's `notes`.
+  final int endNoteIndex;
+
+  /// What is written over it, `H` as a rule. Null where the file leaves
+  /// that to whoever draws it.
+  String? text;
+
+  /// Which side of the notes the file asked for, if it asked.
+  Placement? placement;
+
+  @override
+  HammerOn copyBetween(MusicalEvent start, MusicalEvent end) => HammerOn(
+    start: start,
+    end: end,
+    startNoteIndex: startNoteIndex,
+    endNoteIndex: endNoteIndex,
+    number: number,
+    text: text,
+    placement: placement,
+  );
+}
+
+/// A pull-off: the second of two notes on one string is sounded by a finger
+/// of the stopping hand letting go of the first, without the string being
+/// struck again.
+class PullOff extends Spanner {
+  PullOff({
+    required super.start,
+    required super.end,
+    required this.startNoteIndex,
+    required this.endNoteIndex,
+    super.number,
+    this.text,
+    this.placement,
+  });
+
+  /// Index into the starting chord's `notes`.
+  final int startNoteIndex;
+
+  /// Index into the ending chord's `notes`.
+  final int endNoteIndex;
+
+  /// What is written over it, `P` as a rule. Null where the file leaves
+  /// that to whoever draws it.
+  String? text;
+
+  /// Which side of the notes the file asked for, if it asked.
+  Placement? placement;
+
+  @override
+  PullOff copyBetween(MusicalEvent start, MusicalEvent end) => PullOff(
+    start: start,
+    end: end,
+    startNoteIndex: startNoteIndex,
+    endNoteIndex: endNoteIndex,
+    number: number,
+    text: text,
+    placement: placement,
+  );
 }
 
 /// A bracketed tuplet group.
@@ -100,4 +202,16 @@ class Tuplet extends Spanner {
 
   bool showNumber;
   Placement placement;
+
+  @override
+  Tuplet copyBetween(MusicalEvent start, MusicalEvent end) => Tuplet(
+    start: start,
+    end: end,
+    number: number,
+    actualNotes: actualNotes,
+    normalNotes: normalNotes,
+    bracket: bracket,
+    showNumber: showNumber,
+    placement: placement,
+  );
 }

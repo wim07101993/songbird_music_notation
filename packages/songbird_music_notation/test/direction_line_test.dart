@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_score/songbird_score.dart';
@@ -257,6 +259,49 @@ void main() {
     );
   });
 
+  test(
+    'a dynamic stands clear of an 8vb running on from the system before',
+    () {
+      // The line is drawn first on the system it carries on to, under the
+      // music. A dynamic under the same notes was set where it would have been
+      // without the line, which is through it.
+      final built = LayoutEngine(font: font).layout(
+        scoreOfMeasures('''
+<measure number="1">${attributesXml(clef: 'F', line: 4)}
+  <direction placement="below"><direction-type>
+    <octave-shift type="up" size="8"/>
+  </direction-type></direction>
+  ${['C3', 'D3', 'E3', 'F3'].map(noteXml).join()}
+</measure>
+<measure number="2"><print new-system="yes"/>
+  <direction placement="below"><direction-type>
+    <dynamics><p/></dynamics>
+  </direction-type></direction>
+  ${['C3', 'D3', 'E3', 'F3'].map(noteXml).join()}
+  ${octaveShift('stop')}
+</measure>
+'''),
+        width: 120,
+      );
+      expect(built.systems, hasLength(2));
+      final second = built.systems.last.staves.single;
+      final dynamic = second.elements
+          .singleWhere((element) => element.role == ElementRole.dynamics)
+          .bounds;
+      final line = second.elements
+          .where((element) => element.role == ElementRole.octaveLine)
+          .toList();
+      expect(line, isNotEmpty);
+      for (final part in line) {
+        expect(
+          dynamic.overlaps(part.bounds),
+          isFalse,
+          reason: 'the dynamic at $dynamic is on the line at ${part.bounds}',
+        );
+      }
+    },
+  );
+
   test('an 8va belongs to the staff it is written over', () {
     // Everything else a keyboard part says is gathered on to its outer
     // staves. An 8va says how to read the notes of one hand, and printed
@@ -505,5 +550,78 @@ void main() {
     };
     expect(roles, contains(ElementRole.octaveLine));
     expect(roles, contains(ElementRole.directionLine));
+  });
+
+  test('an 8va written between two notes starts over the first it moves', () {
+    // A file sets the sign back from the note it is written after: here by
+    // one division, so that it stands a sixteenth before the second note.
+    String withSign({required bool setBack}) =>
+        '''
+<measure number="1">${attributesXml()}
+  ${noteXml('E5')}
+  <direction><direction-type><octave-shift type="down" size="8"/></direction-type>
+    ${setBack ? '<offset>-1</offset>' : ''}</direction>
+  ${noteXml('E6')}${noteXml('E6')}${noteXml('E6')}
+</measure>''';
+
+    (GlyphElement, List<GlyphElement>) signAndHeads(String measures) {
+      final built = LayoutEngine(
+        font: font,
+      ).layout(scoreOfMeasures(measures), width: 80);
+      final staff = built.systems.single.staves.single;
+      final sign = staff.elements.whereType<GlyphElement>().singleWhere(
+        (element) => element.role == ElementRole.octaveLine,
+      );
+      final heads = noteheadsIn(
+        staff,
+        built.systems.single.measures.single,
+      ).toList()..sort((a, b) => a.origin.dx.compareTo(b.origin.dx));
+      return (sign, heads);
+    }
+
+    final (sign, heads) = signAndHeads(withSign(setBack: true));
+    final (plainSign, _) = signAndHeads(withSign(setBack: false));
+    // All four are written on one line, and only the last three are moved
+    // there by the 8va: the sign is over the first of those, not over the
+    // note before it.
+    expect(heads, hasLength(4));
+    expect(sign.origin.dx, closeTo(heads[1].origin.dx, 0.01));
+    expect(sign.origin.dx, closeTo(plainSign.origin.dx, 0.01));
+  });
+
+  test('an 8va written after the last note of a measure '
+      'is not over that note', () {
+    // Set back from the first note of the next measure, the sign is written
+    // in this one after its last note. There is no note here for it to
+    // stand over, and it was put over the last one, which it does not move.
+    final built = LayoutEngine(font: font).layout(
+      scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E5')}${noteXml('E5')}${noteXml('E5')}${noteXml('E5')}
+  <direction><direction-type><octave-shift type="down" size="8"/></direction-type>
+    <offset>-1</offset></direction>
+</measure>
+<measure number="2">
+  ${noteXml('E6', type: 'whole', duration: 16)}
+  <direction><direction-type><octave-shift type="stop" size="8"/></direction-type></direction>
+</measure>'''),
+      width: 80,
+    );
+    final system = built.systems.single;
+    final staff = system.staves.single;
+    final sign = staff.elements.whereType<GlyphElement>().singleWhere(
+      (element) => element.role == ElementRole.octaveLine,
+    );
+    final lastOfTheFirst = noteheadsIn(
+      staff,
+      system.measures.first,
+    ).map((head) => head.bounds.right).reduce(math.max);
+    expect(sign.bounds.left, greaterThanOrEqualTo(lastOfTheFirst));
+    expect(
+      sign.bounds.left,
+      lessThanOrEqualTo(
+        noteheadsIn(staff, system.measures.last).single.origin.dx,
+      ),
+    );
   });
 }
