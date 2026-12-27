@@ -1,5 +1,10 @@
 ## Unreleased
 
+- New `renderScoreToPdf`: a score engraved on sheets of a `PaperSize`, as the
+  bytes of a PDF file. The music is drawn as outlines and stays sharp at any
+  size. Words are pictures at 600 dots to the inch, and cannot be searched.
+- New `renderScoreToPng`: a layout as the bytes of a PNG file.
+- The package depends on `archive`, which compresses what is in a PDF.
 - A voice that moves between the two staves of an instrument has its notes
   joined by one beam, between the staves where the hands are apart. Each staff
   used to draw its own notes, with a flag where a beam began or ended on the

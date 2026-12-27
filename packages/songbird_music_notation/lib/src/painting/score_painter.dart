@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -6,6 +5,8 @@ import 'package:flutter/rendering.dart';
 import 'package:songbird_music_notation/src/layout/engraving_style.dart';
 import 'package:songbird_music_notation/src/layout/layout_elements.dart';
 import 'package:songbird_music_notation/src/layout/score_layout.dart';
+import 'package:songbird_music_notation/src/painting/curve_dashes.dart';
+import 'package:songbird_music_notation/src/painting/text_styles.dart';
 import 'package:songbird_score/songbird_score.dart';
 import 'package:songbird_smufl/songbird_smufl.dart';
 
@@ -273,13 +274,6 @@ class ScorePainter extends CustomPainter {
     );
   }
 
-  /// How long each stroke of a dashed slur or tie is, in staff spaces.
-  static const double _curveDash = 0.7;
-
-  /// The white between two strokes of a dashed curve, or two dots of a dotted
-  /// one, before it is evened out over the curve's length.
-  static const double _curveGap = 0.45;
-
   void _paintCurve(
     Canvas canvas,
     CurveElement element,
@@ -313,7 +307,6 @@ class ScorePainter extends CustomPainter {
         );
       final weight = (element.thickness + element.endThickness) / 2;
       final dotted = element.lineStyle == LineStyle.dotted;
-      final stroke = dotted ? 0.0 : _curveDash;
       final paint = Paint()
         ..color = override ?? inkFor(element)
         ..style = dotted ? PaintingStyle.fill : PaintingStyle.stroke
@@ -321,22 +314,10 @@ class ScorePainter extends CustomPainter {
         ..strokeCap = StrokeCap.round
         ..isAntiAlias = true;
       for (final metric in middle.computeMetrics()) {
-        // As many strokes as fit, and then the white between them shared out
-        // so that the curve begins and ends on ink: a slur whose last dash
-        // stops short of its note looks as though it has been cut off.
-        final count = math.max(
-          2,
-          ((metric.length + _curveGap) / (stroke + _curveGap)).round(),
+        final (:count, :dash, :step) = dashesAlongCurve(
+          metric.length,
+          dotted: dotted,
         );
-        // Where that many do not quite fit, it is the strokes that are
-        // shortened and not the white: a tie between two eighths is too short
-        // for two whole dashes, and with what was left between them closed by
-        // their round ends it was painted as a solid line.
-        final dash = math.max(
-          0.0,
-          math.min(stroke, (metric.length - (count - 1) * _curveGap) / count),
-        );
-        final step = (metric.length - dash) / (count - 1);
         for (var i = 0; i < count; i++) {
           final from = i * step;
           if (dotted) {
@@ -385,13 +366,11 @@ class ScorePainter extends CustomPainter {
     final painter = TextPainter(
       text: TextSpan(
         text: element.text,
-        style: TextStyle(
-          fontFamily: style.fonts.familyFor(element.role),
-          fontSize: element.fontSize * _nominalScale,
-          height: 1,
+        style: wordsTextStyle(
+          element,
+          fonts: style.fonts,
           color: override ?? inkFor(element),
-          fontStyle: element.italic ? FontStyle.italic : FontStyle.normal,
-          fontWeight: element.bold ? FontWeight.w600 : FontWeight.normal,
+          staffSpace: _nominalScale,
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -583,16 +562,12 @@ class _GlyphPainterCache {
     final painter = TextPainter(
       text: TextSpan(
         text: text,
-        style: TextStyle(
-          fontFamily: font.family,
-          package: font.package,
-          // Layout works in staff spaces, and a SMuFL em is four of them —
-          // laid out larger than that and scaled down when it is drawn, so
-          // that the text engine's rounding stays far below a staff space.
-          fontSize:
-              SmuflFont.fontSizeForStaffSpace(1) * ScorePainter._nominalScale,
-          height: 1,
+        // Laid out larger than it is drawn and scaled down, so that the text
+        // engine's rounding stays far below a staff space.
+        style: musicTextStyle(
+          font,
           color: color,
+          staffSpace: ScorePainter._nominalScale,
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -623,4 +598,33 @@ Future<ui.Image> renderScoreToImage({
     staffSpace: staffSpace,
   ).paint(canvas, size);
   return recorder.endRecording().toImage(size.width.ceil(), size.height.ceil());
+}
+
+/// Renders a layout to the bytes of a PNG file, [staffSpace] pixels to a
+/// staff space.
+///
+/// The whole layout is one picture, and a device draws none longer or wider
+/// than its graphics allow, which is some 16000 pixels at best. A score of
+/// more than a few pages is better saved with `renderScoreToPdf`.
+Future<Uint8List> renderScoreToPng({
+  required ScoreLayout layout,
+  required SmuflFont font,
+  required EngravingStyle style,
+  required double staffSpace,
+}) async {
+  final image = await renderScoreToImage(
+    layout: layout,
+    font: font,
+    style: style,
+    staffSpace: staffSpace,
+  );
+  try {
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (data == null) {
+      throw StateError('The picture of the score could not be encoded.');
+    }
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  } finally {
+    image.dispose();
+  }
 }

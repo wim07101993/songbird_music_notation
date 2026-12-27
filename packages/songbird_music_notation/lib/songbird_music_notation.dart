@@ -21,8 +21,9 @@
 ///
 /// Underneath, [LayoutEngine] turns a score into a [ScoreLayout] — a tree of
 /// positioned glyphs, lines and curves measured in staff spaces — and
-/// [ScorePainter] draws it. Both are usable on their own for printing, for
-/// exporting an image, or for building a different widget entirely.
+/// [ScorePainter] draws it. Both are usable on their own for building a
+/// different widget entirely. [renderScoreToPdf] and [renderScoreToPng] make
+/// the bytes of a file to save.
 library;
 
 export 'src/interaction/edit_actions.dart';
@@ -31,10 +32,12 @@ export 'src/layout/font_metrics.dart';
 export 'src/layout/glyphs.dart';
 export 'src/layout/layout_elements.dart';
 export 'src/layout/layout_engine.dart';
+export 'src/layout/paper_size.dart';
 export 'src/layout/score_layout.dart';
 export 'src/layout/staff_geometry.dart';
 export 'src/painting/bravura.dart';
 export 'src/painting/score_painter.dart';
+export 'src/painting/score_pdf.dart';
 export 'src/widgets/music_font_loader.dart';
 export 'src/widgets/notation_controls.dart';
 export 'src/widgets/score_canvas.dart';

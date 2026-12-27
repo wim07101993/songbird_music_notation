@@ -90,14 +90,26 @@ model object it came from. `ScorePainter` draws it, multiplying by the staff
 space on the way to the canvas — which is why zooming does not re-engrave the
 music.
 
-Both are usable without a widget, for printing or for exporting an image:
+Both are usable without a widget, for exporting an image:
 
 ```dart
 final layout = LayoutEngine(font: font).layout(score, width: 140);
-final image = await renderScoreToImage(
+final png = await renderScoreToPng(
   layout: layout, font: font, style: style, staffSpace: 12,
 );
 ```
+
+A PDF is engraved for paper, on as many pages as the score needs:
+
+```dart
+final pdf = await renderScoreToPdf(
+  score: score, font: font, paper: PaperSize.a4, staffHeight: 7, // mm
+);
+```
+
+Both give the bytes of a file, and saving them is up to the app. The music in
+a PDF is drawn as outlines. The words are pictures, since Flutter does not hand
+out the files of the fonts it sets them in, so they cannot be searched.
 
 The layout is also what hit testing works on, so a click resolves to a
 notehead, and a click on empty staff resolves to a measure, a beat and a pitch:
