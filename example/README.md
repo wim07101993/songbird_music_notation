@@ -7,7 +7,8 @@ flutter run
 ```
 
 It opens a MusicXML file, switches between reading and editing, writes and
-erases notes, transposes, zooms, and saves back to MusicXML.
+erases notes, transposes, zooms, and saves to MusicXML, PDF or a PNG image. A
+PDF and an image have only the parts that are shown.
 
 The score it starts with is built by `tool/make_demo_score.dart`, which uses
 the packages themselves to construct Greensleeves and write it out — a

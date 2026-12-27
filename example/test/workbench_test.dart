@@ -13,6 +13,20 @@ void main() {
     )..addFont(Future.value(bytes))).load();
   });
 
+  // The bundle keeps what it is loading, on the clock of the test that asked
+  // for it: left there, it never arrives in the next one.
+  tearDown(rootBundle.clear);
+
+  testWidgets('the save menu offers every format', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ScoreWorkbench()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.save_alt));
+    await tester.pumpAndSettle();
+    for (final format in ['MusicXML', 'PDF', 'PNG image']) {
+      expect(find.text('Save as $format'), findsOneWidget);
+    }
+  });
+
   testWidgets('the demo menu loads a generated orchestral score', (
     tester,
   ) async {

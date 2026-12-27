@@ -1,12 +1,11 @@
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart' hide Step;
 import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_musicxml/songbird_musicxml.dart';
+import 'package:songbird_notation_example/save_format.dart';
 import 'package:songbird_notation_example/theme_dialog.dart';
 import 'package:songbird_score/demo.dart';
 import 'package:songbird_score/songbird_score.dart';
@@ -30,6 +29,7 @@ class _ScoreWorkbenchState extends State<ScoreWorkbench> {
   RhythmicDuration _entryDuration = const RhythmicDuration(NoteType.quarter);
   List<String> _warnings = const [];
   bool _building = false;
+  bool _saving = false;
   // Sepia rather than the application's own light or dark: it is the one that
   // reads like a printed score, which is what the workbench is for looking at.
   ScorePalette _palette = ScorePalette.sepia;
@@ -194,24 +194,38 @@ class _ScoreWorkbenchState extends State<ScoreWorkbench> {
     }
   }
 
-  Future<void> _save() async {
+  Future<void> _save(SaveFormat format) async {
     final controller = _controller;
-    if (controller == null) return;
+    if (controller == null || _saving) return;
+    final name = _fileName.replaceAll(RegExp(r'\.(musicxml|xml|mxl)$'), '');
     final location = await getSaveLocation(
-      suggestedName: _fileName.endsWith('.musicxml')
-          ? _fileName
-          : '$_fileName.musicxml',
+      acceptedTypeGroups: [
+        XTypeGroup(label: format.label, extensions: [format.extension]),
+      ],
+      suggestedName: '$name.${format.extension}',
     );
-    if (location == null) return;
-    final xml = const MusicXmlWriter().write(controller.score);
-    await XFile.fromData(
-      Uint8List.fromList(utf8.encode(xml)),
-      mimeType: 'application/vnd.recordare.musicxml+xml',
-    ).saveTo(location.path);
+    if (location == null || !mounted) return;
+    // Engraving a long score for paper takes a while, so the button gives way
+    // to a spinner, which needs a frame to appear in.
+    setState(() => _saving = true);
+    await Future<void>.delayed(Duration.zero);
+    String outcome;
+    try {
+      final bytes = await bytesToSave(controller, format);
+      await XFile.fromData(
+        bytes,
+        mimeType: format.mimeType,
+      ).saveTo(location.path);
+      outcome = 'Saved to ${location.path}';
+    } on Exception catch (error) {
+      outcome = 'Could not save ${location.path}: $error';
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(
       context,
-    ).showSnackBar(SnackBar(content: Text('Saved to ${location.path}')));
+    ).showSnackBar(SnackBar(content: Text(outcome)));
   }
 
   @override
@@ -304,10 +318,23 @@ class _ScoreWorkbenchState extends State<ScoreWorkbench> {
             tooltip: 'Open a MusicXML file',
             onPressed: _open,
           ),
-          IconButton(
-            icon: const Icon(Icons.save_alt),
-            tooltip: 'Save as MusicXML',
-            onPressed: _save,
+          PopupMenuButton<SaveFormat>(
+            enabled: !_saving,
+            icon: _saving
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.save_alt),
+            tooltip: 'Save',
+            onSelected: _save,
+            itemBuilder: (context) => [
+              for (final format in SaveFormat.values)
+                PopupMenuItem(
+                  value: format,
+                  child: Text('Save as ${format.label}'),
+                ),
+            ],
           ),
           const SizedBox(width: 8),
           SegmentedButton<bool>(

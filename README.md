@@ -110,7 +110,7 @@ flutter run
 ```
 
 The example opens a score, switches between reading and editing, writes notes,
-transposes, zooms, and saves back to MusicXML.
+transposes, zooms, and saves to MusicXML, PDF or a PNG image.
 
 The music-library button also carries a showcase score built to exercise the
 marks that go wrong when they go wrong, so a look at it says whether they are
