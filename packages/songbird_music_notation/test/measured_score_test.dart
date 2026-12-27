@@ -74,6 +74,26 @@ void main() {
     });
   });
 
+  test('a measured score is not laid out once its score is a measure '
+      'longer', () {
+    // There is no room measured for the new measure, and the layout failed
+    // somewhere in the middle of drawing it.
+    final score = buildOrchestralScore(
+      measures: 3,
+      instruments: fullOrchestra.take(1).toList(),
+    );
+    final engine = LayoutEngine(font: font);
+    final measured = engine.measure(score);
+    expect(measured.scoreHasKeptItsMeasures, isTrue);
+
+    score.parts.single.measures.add(Measure(number: '4'));
+    expect(measured.scoreHasKeptItsMeasures, isFalse);
+    expect(
+      () => engine.layoutMeasured(measured, width: 90),
+      throwsStateError,
+    );
+  });
+
   group('a controller', () {
     ScoreController controllerOf(Score score) =>
         ScoreController(score: score, font: font);
@@ -156,5 +176,126 @@ void main() {
       controller.setPartVisible(score.parts.last, false);
       expect(controller.layoutFor(4000).systems, hasLength(1));
     });
+
+    test('draws an edit that is undone, and done again, at a new width', () {
+      final controller = controllerOf(buildShowcaseScore());
+      addTearDown(controller.dispose);
+      controller.layoutFor(1200);
+      controller.execute(DeleteMeasuresCommand(index: 1));
+      controller.layoutFor(1100);
+
+      controller.undo();
+      final undone = controllerOf(controller.score);
+      addTearDown(undone.dispose);
+      expect(
+        drawnBy(controller.layoutFor(700)),
+        drawnBy(undone.layoutFor(700)),
+      );
+
+      controller.redo();
+      final redone = controllerOf(controller.score);
+      addTearDown(redone.dispose);
+      expect(
+        drawnBy(controller.layoutFor(900)),
+        drawnBy(redone.layoutFor(900)),
+      );
+    });
+
+    test('draws what a command that failed half way left of the score', () {
+      // The measure was taken out before the command threw, and what had
+      // been measured of the score was kept all the same: at the next width
+      // the notes of the last measure were missing from the page.
+      final controller = controllerOf(buildShowcaseScore());
+      addTearDown(controller.dispose);
+      controller.layoutFor(1200);
+
+      expect(
+        () => controller.execute(
+          CompositeCommand('fails half way', [
+            DeleteMeasuresCommand(index: 1),
+            _FailingCommand(),
+          ]),
+        ),
+        throwsStateError,
+      );
+      final fresh = controllerOf(controller.score);
+      addTearDown(fresh.dispose);
+      expect(drawnBy(controller.layoutFor(700)), drawnBy(fresh.layoutFor(700)));
+    });
+
+    test(
+      'engraves an edit once for a caller that asks for it at once',
+      () async {
+        // The editor says that the score has changed a moment after it has.
+        // The layout a caller asked for in between was of the score as it is,
+        // and was thrown away when the word came.
+        final controller = controllerOf(buildShowcaseScore());
+        addTearDown(controller.dispose);
+        controller.layoutFor(1200);
+
+        var announced = 0;
+        controller.addListener(() => announced++);
+        controller.execute(DeleteMeasuresCommand(index: 1));
+        final engraved = controller.layoutFor(1200);
+        await pumpEventQueue();
+
+        expect(announced, 1);
+        expect(controller.layoutFor(1200), same(engraved));
+      },
+    );
+
+    test(
+      'draws an edit made through its editor once that is announced',
+      () async {
+        final controller = controllerOf(buildShowcaseScore());
+        addTearDown(controller.dispose);
+        controller.layoutFor(1200);
+
+        controller.execute(DeleteMeasuresCommand(index: 1));
+        controller.editor.execute(DeleteMeasuresCommand(index: 1));
+        await pumpEventQueue();
+
+        final fresh = controllerOf(controller.score);
+        addTearDown(fresh.dispose);
+        expect(
+          drawnBy(controller.layoutFor(700)),
+          drawnBy(fresh.layoutFor(700)),
+        );
+      },
+    );
+
+    test('draws a score that was given a part behind its back', () {
+      // A view that keeps its controller to itself leaves its caller no way
+      // to say that the score has changed. What had been measured has no
+      // place for the new part, and laying it out to the next width failed.
+      final score = buildOrchestralScore(
+        measures: 3,
+        instruments: fullOrchestra.take(2).toList(),
+      );
+      final controller = controllerOf(score);
+      addTearDown(controller.dispose);
+      controller.layoutFor(1200);
+
+      final another = buildOrchestralScore(
+        measures: 3,
+        instruments: fullOrchestra.skip(2).take(1).toList(),
+      );
+      score.parts.add(another.parts.single);
+
+      final fresh = controllerOf(score);
+      addTearDown(fresh.dispose);
+      expect(drawnBy(controller.layoutFor(700)), drawnBy(fresh.layoutFor(700)));
+    });
   });
+}
+
+class _FailingCommand extends EditCommand {
+  @override
+  String get label => 'fails';
+
+  @override
+  void apply(Score score) => throw StateError('nothing of this can be done');
+
+  @override
+  void revert(Score score) {}
 }

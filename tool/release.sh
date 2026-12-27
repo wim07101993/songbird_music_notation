@@ -119,7 +119,10 @@ for package in "${packages[@]}"; do
       END { exit !found }
     ' "$dir/pubspec.yaml" || continue
     last_release="$sibling-v$(sed -n 's/^version: *//p' "packages/$sibling/pubspec.yaml")"
-    git diff --quiet "refs/tags/$last_release" HEAD -- "packages/$sibling/lib" ||
+    # What a package that uses it gets from it: its code, and what it ships
+    # beside its code, as songbird_smufl does its font.
+    git diff --quiet "refs/tags/$last_release" HEAD -- \
+      "packages/$sibling/lib" "packages/$sibling/assets" ||
       fail "$package depends on $sibling, which has changed since $last_release: release it as well"
   done
 done

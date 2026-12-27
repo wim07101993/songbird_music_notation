@@ -113,9 +113,34 @@ class MusicXmlReader {
     }
 
     for (final credit in source.credit) {
-      for (final words in credit.creditWordsElements) {
-        if (words.value.trim().isNotEmpty) score.credits.add(words.value);
-      }
+      final words = [
+        for (final words in credit.creditWordsElements)
+          if (words.value.trim().isNotEmpty)
+            model.CreditWords(
+              words.value,
+              defaultX: words.defaultX,
+              defaultY: words.defaultY,
+              justify: words.justify?.xmlValue,
+              halign: words.halign?.xmlValue,
+              valign: words.valign?.xmlValue,
+              fontFamily: words.fontFamily,
+              fontSize: _finiteNumber(words.fontSize),
+              fontWeight: words.fontWeight?.xmlValue,
+              fontStyle: words.fontStyle?.xmlValue,
+            ),
+      ];
+      if (words.isEmpty) continue;
+      score.credits.add(
+        model.Credit(
+          // A credit that names no page is on the first.
+          page: credit.page ?? 1,
+          types: [
+            for (final type in credit.creditTypeElements)
+              if (type.trim().isNotEmpty) type.trim(),
+          ],
+          words: words,
+        ),
+      );
     }
   }
 
@@ -149,7 +174,18 @@ class MusicXmlReader {
         systemDistance: system?.systemDistance,
         topSystemDistance: system?.topSystemDistance,
       ),
-      staffDistance: defaults.staffLayout.firstOrNull?.staffDistance,
+      staffDistance: defaults.staffLayout
+          .where((layout) => layout.number == null)
+          .firstOrNull
+          ?.staffDistance,
+      staffDistanceByStaff: {
+        for (final layout in defaults.staffLayout)
+          if ((layout.number, layout.staffDistance) case (
+            final number?,
+            final distance?,
+          ))
+            number: distance,
+      },
       musicFont: defaults.musicFont?.fontFamily,
       wordFont: defaults.wordFont?.fontFamily,
       lyricFont: defaults.lyricFont.firstOrNull?.fontFamily,
@@ -172,13 +208,17 @@ class MusicXmlReader {
     model.Score score,
     List<String> warnings,
   ) {
+    // Kept in the order they begin in, which is outermost first, and not in
+    // the order they end in: of two that end on the same part the inner one
+    // ends first.
+    final groups = <_OpenGroup>[];
     final openGroups = <String, _OpenGroup>{};
     for (final item in partList.items) {
       final group = item.partGroup;
       if (group != null) {
         final number = group.number ?? '1';
         if (group.type == dom.StartStop.start) {
-          openGroups[number] = _OpenGroup(
+          final open = _OpenGroup(
             number: number,
             startPartIndex: score.parts.length,
             name: group.groupName?.value,
@@ -186,23 +226,15 @@ class MusicXmlReader {
             symbol: _groupSymbol(group.groupSymbol?.value),
             barline: group.groupBarline?.value != dom.GroupBarlineValue.no,
           );
+          groups.add(open);
+          openGroups[number] = open;
         } else {
           final open = openGroups.remove(number);
           if (open == null) {
             warnings.add('part group "$number" ends without starting');
             continue;
           }
-          score.partGroups.add(
-            model.PartGroup(
-              number: open.number,
-              startPartIndex: open.startPartIndex,
-              endPartIndex: score.parts.length - 1,
-              name: open.name,
-              abbreviation: open.abbreviation,
-              symbol: open.symbol,
-              groupBarline: open.barline,
-            ),
-          );
+          open.endPartIndex = score.parts.length - 1;
         }
         continue;
       }
@@ -246,15 +278,18 @@ class MusicXmlReader {
 
     for (final open in openGroups.values) {
       warnings.add('part group "${open.number}" is never closed');
+    }
+    for (final group in groups) {
       score.partGroups.add(
         model.PartGroup(
-          number: open.number,
-          startPartIndex: open.startPartIndex,
-          endPartIndex: score.parts.length - 1,
-          name: open.name,
-          abbreviation: open.abbreviation,
-          symbol: open.symbol,
-          groupBarline: open.barline,
+          number: group.number,
+          startPartIndex: group.startPartIndex,
+          // One that is never closed runs to the last part.
+          endPartIndex: group.endPartIndex ?? score.parts.length - 1,
+          name: group.name,
+          abbreviation: group.abbreviation,
+          symbol: group.symbol,
+          groupBarline: group.barline,
         ),
       );
     }
@@ -286,6 +321,9 @@ class _OpenGroup {
   final String? abbreviation;
   final model.GroupSymbol symbol;
   final bool barline;
+
+  /// The last part it holds, once the file has ended it.
+  int? endPartIndex;
 }
 
 /// Reads the measures of one part.
@@ -338,6 +376,10 @@ class _PartReader {
   /// they were read.
   final List<_OpenHammerOnOrPullOff> _openHammerOnsAndPullOffs = [];
 
+  /// The rests of the measure being read that are taken to fill it because
+  /// they are written as a whole rest of another length.
+  final List<model.Rest> _wholeRestsOfAnotherLength = [];
+
   void read(dom.ScorePartwisePart source) {
     for (final domMeasure in source.measure) {
       part.measures.add(_readMeasure(domMeasure));
@@ -359,6 +401,11 @@ class _PartReader {
     model.Chord? previousChord;
     var currentVoice = 1;
     var currentStaff = 1;
+    // What is played without a sign for it names no voice and no staff. It
+    // is of the line it is written in, and where it stands in front of the
+    // first note of that line, the line is still to be read.
+    final soundsBeforeTheirLine = <model.Direction>[];
+    var isBeforeTheFirstNoteOfALine = true;
 
     for (final item in source.items) {
       final attributes = item.attributes;
@@ -391,6 +438,13 @@ class _PartReader {
           continue;
         }
         measure.add(read.event);
+        for (final sound in soundsBeforeTheirLine) {
+          sound
+            ..voice = read.event.voice
+            ..staff = read.event.staff;
+        }
+        soundsBeforeTheirLine.clear();
+        isBeforeTheFirstNoteOfALine = false;
         cursor = cursor + read.event.duration;
         if (cursor > furthest) furthest = cursor;
         previousChord = read.event is model.Chord
@@ -412,6 +466,8 @@ class _PartReader {
           cursor = model.Fraction.zero;
         }
         previousChord = null;
+        soundsBeforeTheirLine.clear();
+        isBeforeTheFirstNoteOfALine = true;
         continue;
       }
 
@@ -474,19 +530,56 @@ class _PartReader {
           if (offset != null) position = position + _duration(offset.value);
         }
         if (position.isNegative) position = model.Fraction.zero;
-        measure.add(
-          model.Direction(
-            position: position,
-            types: const [],
-            voice: currentVoice,
-            staff: currentStaff,
-            sound: _readSound(sound),
-          ),
+        final direction = model.Direction(
+          position: position,
+          types: const [],
+          voice: currentVoice,
+          staff: currentStaff,
+          sound: _readSound(sound),
         );
+        measure.add(direction);
+        if (isBeforeTheFirstNoteOfALine) soundsBeforeTheirLine.add(direction);
       }
     }
 
-    _finishMeasureSpanners(measureLength: furthest);
+    // A rest that fills its measure is all there is of its voice. With a
+    // note beside it, a whole rest of another length was a long rest of
+    // which the file only says how long it lasts, and is the rests that
+    // make up that length.
+    for (final rest in _wholeRestsOfAnotherLength) {
+      final isAlone = !measure.events.any(
+        (event) =>
+            !identical(event, rest) &&
+            event.voice == rest.voice &&
+            (event is model.Chord || event is model.Rest),
+      );
+      final length = rest.measureDuration;
+      if (isAlone || length == null) continue;
+      final pieces = model.RhythmicDuration.decompose(length);
+      if (pieces.isEmpty) continue;
+      rest
+        ..isMeasureRest = false
+        ..measureDuration = null
+        ..rhythm = pieces.first;
+      var position = rest.position + pieces.first.value;
+      for (final piece in pieces.skip(1)) {
+        measure.add(
+          model.Rest(
+            position: position,
+            rhythm: piece,
+            voice: rest.voice,
+            staff: rest.staff,
+            cue: rest.cue,
+            printObject: rest.printObject,
+            printSpacing: rest.printSpacing,
+          ),
+        );
+        position = position + piece.value;
+      }
+    }
+    _wholeRestsOfAnotherLength.clear();
+
+    _finishMeasureSpanners(measure, measureLength: furthest);
     return measure;
   }
 
@@ -658,6 +751,9 @@ class _PartReader {
         printObject: source.printObject != dom.YesNo.no,
         printSpacing: source.printSpacing != dom.YesNo.no,
       );
+      if (isWholeRestOfAnotherLength && restSource.measure != dom.YesNo.yes) {
+        _wholeRestsOfAnotherLength.add(rest);
+      }
       final step = restSource.displayStep;
       final octave = restSource.displayOctave;
       if (step != null && octave != null) {
@@ -843,7 +939,17 @@ class _PartReader {
   model.RhythmicDuration _rhythm(dom.Note source, double? durationValue) {
     final typeName = source.typeElements.firstOrNull?.value.xmlValue;
     final dots = source.dotElements.length;
-    final modification = source.timeModificationElements.firstOrNull;
+    var modification = source.timeModificationElements.firstOrNull;
+    if (modification != null &&
+        (modification.actualNotes < 1 || modification.normalNotes < 1)) {
+      // No count of notes can be none of them, and a length cannot be
+      // divided by it.
+      warnings.add(
+        'a note is said to be one of ${modification.actualNotes} in the time '
+        'of ${modification.normalNotes}; read at its plain length',
+      );
+      modification = null;
+    }
     final timeModification = modification == null
         ? model.TimeModification.none
         : model.TimeModification(
@@ -855,11 +961,39 @@ class _PartReader {
         ? null
         : model.NoteType.fromXmlName(typeName);
     if (declared != null) {
-      return model.RhythmicDuration(
+      final written = model.RhythmicDuration(
         declared,
         dots: dots,
         timeModification: timeModification,
       );
+      // The two notes of a tremolo are each written as long as both of them
+      // last together, and a file is to say that they are two in the time of
+      // one. Where it does not and its duration shows that it is so, it is
+      // read as if it had: taken at the length of its sign, each would push
+      // what follows it half its length along.
+      final isOneOfTwoTremoloNotes = source.notationsElements.any(
+        (notations) => notations.items.any(
+          (item) =>
+              item.ornaments?.items.any(
+                (ornament) =>
+                    ornament.tremolo?.type == dom.TremoloType.start ||
+                    ornament.tremolo?.type == dom.TremoloType.stop,
+              ) ??
+              false,
+        ),
+      );
+      if (isOneOfTwoTremoloNotes &&
+          modification == null &&
+          durationValue != null &&
+          _duration(durationValue) * model.Fraction(2) == written.value) {
+        return written.copyWith(
+          timeModification: const model.TimeModification(
+            actualNotes: 2,
+            normalNotes: 1,
+          ),
+        );
+      }
+      return written;
     }
 
     // No <type>: infer the written value from how long the note lasts. Files
@@ -1255,9 +1389,12 @@ class _PartReader {
   /// note it began on.
   ///
   /// An end is that of the one of its kind and number that is waiting. Where
-  /// several are, the notes of a chord hammered together and all numbered 1,
-  /// it is the one on the string [note] is on, then the one in its voice,
-  /// then the one that has waited longest.
+  /// several are, it is the last to have begun on the string [note] is on.
+  /// Where no string says, it is one of the chord that began one last, in
+  /// its voice if any did: the first of that chord still waiting, for the
+  /// notes of a chord hammered together are all numbered 1 and are ended in
+  /// the order they began in. One that began earlier and was never ended
+  /// stays waiting, and is reported when the part has been read.
   void _readHammerOnsAndPullOffs(
     model.Chord chord,
     model.Note note,
@@ -1290,15 +1427,18 @@ class _PartReader {
               !identical(open.note, note))
             open,
       ];
+      final inVoice = waiting.where((open) => open.voice == voice).toList();
+      final ofAnyString = inVoice.isEmpty ? waiting : inVoice;
       final open =
           waiting
               .where(
                 (open) =>
                     note.string != null && open.note.string == note.string,
               )
-              .firstOrNull ??
-          waiting.where((open) => open.voice == voice).firstOrNull ??
-          waiting.firstOrNull;
+              .lastOrNull ??
+          ofAnyString
+              .where((open) => identical(open.chord, ofAnyString.last.chord))
+              .firstOrNull;
       if (open == null) {
         warnings.add(
           'a ${isPullOff ? 'pull-off' : 'hammer-on'} ends without starting',
@@ -1356,14 +1496,38 @@ class _PartReader {
     final exact = '$kind:$number:$voice';
     switch (type) {
       case dom.StartStopContinue.start:
-        final waiting = _pendingEnds.remove(exact) ?? _looseEnd(kind, number);
+        // An end held from this very event is not the end of what begins on
+        // it: two slurs meet here, and the one that ends is still to begin,
+        // in a voice written further down.
+        final waiting = identical(_pendingEnds[exact], event)
+            ? null
+            : _pendingEnds.remove(exact) ?? _looseEnd(kind, number);
         if (waiting != null) {
           part.spanners.add(build(event, waiting));
           return;
         }
-        _pending[exact] = _PendingSpanner(event, build);
+        // Only the one it takes the place of, without what that one took
+        // the place of in its turn.
+        final openBefore = _pending[exact];
+        _pending[exact] = _PendingSpanner(
+          event,
+          build,
+          openBefore: openBefore == null
+              ? null
+              : _PendingSpanner(openBefore.start, openBefore.build),
+        );
       case dom.StartStopContinue.stop:
-        final open = _pending.remove(exact) ?? _looseOpen(kind, number);
+        var open = _pending.remove(exact) ?? _looseOpen(kind, number);
+        // An end on the event one of its number has just begun on is the
+        // end of the one that was open before: the notes of a chord say the
+        // two in either order.
+        final openBefore = open?.openBefore;
+        if (open != null &&
+            openBefore != null &&
+            identical(open.start, event)) {
+          _pending[exact] = _PendingSpanner(open.start, open.build);
+          open = openBefore;
+        }
         if (open == null) {
           // Held for a beginning still to be read out of a later voice of the
           // same measure; anything still waiting when the measure ends is an
@@ -1397,21 +1561,38 @@ class _PartReader {
     return null;
   }
 
-  /// Reports the ends of the measure that never found a beginning, and notes
+  /// Reports the ends of [measure] that never found a beginning, and notes
   /// which of the ties begun in it are held to the barline, [measureLength]
   /// from its start.
-  void _finishMeasureSpanners({required model.Fraction measureLength}) {
+  void _finishMeasureSpanners(
+    model.Measure measure, {
+    required model.Fraction measureLength,
+  }) {
     for (final key in _pendingEnds.keys) {
       warnings.add('a ${key.split(':').first} ends without starting');
     }
     _pendingEnds.clear();
     for (final end in _pendingTieEnds) {
       warnings.add('a tie ends on ${end.note.displayPitch} without starting');
+      // The note keeps what the file said of it, as one whose tie never ends
+      // does: the tie that is drawn into it, out of an ending this reading
+      // does not follow, is drawn into it again when the score is written.
+      end.note.tied = end.note.tied || end.drawsTie;
     }
     _pendingTieEnds.clear();
     for (final open in _pendingTies) {
       if (open.measureIndex != part.measures.length) continue;
-      open.isHeldToBarline = open.chord.endPosition >= measureLength;
+      // A note is held to the barline when its voice sounds on until there:
+      // the notes of an arpeggio are each held under the ones that follow.
+      // A rest after it, or a stretch the voice leaves empty, is silence, and
+      // nothing is held across that.
+      var soundsUntil = open.chord.endPosition;
+      for (final event in measure.eventsInOrder) {
+        if (event is! model.Chord || event.voice != open.voice) continue;
+        if (event.position > soundsUntil) break;
+        if (event.endPosition > soundsUntil) soundsUntil = event.endPosition;
+      }
+      open.isHeldToBarline = soundsUntil >= measureLength;
     }
   }
 
@@ -1554,7 +1735,7 @@ class _PartReader {
         words.value,
         fontStyle: words.fontStyle?.xmlValue,
         fontWeight: words.fontWeight?.xmlValue,
-        fontSize: double.tryParse(words.fontSize ?? ''),
+        fontSize: _finiteNumber(words.fontSize),
       );
     }
 
@@ -1579,6 +1760,7 @@ class _PartReader {
       model.NoteType? secondBeatUnit;
       var secondBeatUnitDots = 0;
       double? perMinute;
+      String? perMinuteText;
       for (final entry in metronome.items) {
         if (entry.beatUnit != null) {
           final unit = model.NoteType.fromXmlName(entry.beatUnit!.xmlValue);
@@ -1596,7 +1778,10 @@ class _PartReader {
           }
         }
         if (entry.perMinute != null) {
-          perMinute = double.tryParse(entry.perMinute!.value.trim());
+          // Not always a number: "c. 120", "132-144".
+          final said = entry.perMinute!.value.trim();
+          perMinute = _finiteNumber(said);
+          perMinuteText = perMinute == null && said.isNotEmpty ? said : null;
         }
       }
       if (beatUnit == null) return null;
@@ -1604,6 +1789,7 @@ class _PartReader {
         beatUnit: beatUnit,
         beatUnitDots: beatUnitDots,
         perMinute: perMinute,
+        perMinuteText: perMinuteText,
         secondBeatUnit: secondBeatUnit,
         secondBeatUnitDots: secondBeatUnitDots,
         parentheses: metronome.parentheses == dom.YesNo.yes,
@@ -1638,7 +1824,11 @@ class _PartReader {
           dom.PedalType.resume => model.PedalType.resume,
         },
         line: pedal.line == dom.YesNo.yes,
-        sign: pedal.sign != dom.YesNo.no,
+        // Left unsaid, a pedal that is drawn as a line has no sign and one
+        // that is not has.
+        sign: pedal.sign == null
+            ? pedal.line != dom.YesNo.yes
+            : pedal.sign == dom.YesNo.yes,
       );
     }
 
@@ -1772,6 +1962,14 @@ class _PartReader {
     final spans = options.deriveStemDirections || options.deriveAccidentals
         ? model.DirectionSpans(part)
         : null;
+    // A note that is held on prints no accidental. Which notes are, the ties
+    // say: one that only says it ends a tie, with no tie found to end, is
+    // struck like any other and has to say what it is.
+    final heldOn = {
+      for (final tie in part.spanners.whereType<model.Tie>())
+        if (tie.end case final model.Chord chord)
+          ?chord.notes.elementAtOrNull(tie.endNoteIndex),
+    };
     for (var i = 0; i < part.measures.length; i++) {
       final measure = part.measures[i];
       final context = contexts[i];
@@ -1779,6 +1977,7 @@ class _PartReader {
         model.AccidentalResolver.applyTo(
           measure,
           context: context,
+          tiedContinuations: heldOn,
           spans: spans,
         );
       }
@@ -1794,20 +1993,17 @@ class _PartReader {
           // The stems the file states stand, whatever the rule of thumb
           // would have made of them: a note beside them that says nothing,
           // as a whole note cannot, leaves only its own to be worked out.
-          final stated = {
-            for (final chord in chords)
-              if (chord.stem != model.StemDirection.none) chord: chord.stem,
-          };
-          if (stated.length == chords.length) continue;
+          // One that is beamed to a stated stem goes the way that stem goes.
+          if (chords.every((chord) => chord.stem != model.StemDirection.none)) {
+            continue;
+          }
           model.Beaming.applyStemDirections(
             measure,
             clef: context.clefFor(staff),
             staff: staff,
             spans: spans,
+            keepStated: true,
           );
-          for (final MapEntry(key: chord, value: stem) in stated.entries) {
-            chord.stem = stem;
-          }
         }
       }
     }
@@ -1846,11 +2042,16 @@ class _ReadNote {
 class _PendingSpanner {
   _PendingSpanner(
     this.start,
-    this.build,
-  );
+    this.build, {
+    this.openBefore,
+  });
 
   final model.MusicalEvent start;
   final model.Spanner Function(model.MusicalEvent, model.MusicalEvent) build;
+
+  /// The one of the same kind, number and voice that was still open when
+  /// this one began, and whose place it took.
+  final _PendingSpanner? openBefore;
 }
 
 /// A hammer-on or a pull-off that has begun and waits for the note it ends
@@ -1990,6 +2191,13 @@ int _defaultClefLine(dom.ClefSign sign) => switch (sign) {
   dom.ClefSign.c => 3,
   _ => 3,
 };
+
+/// The number [text] writes, or nothing where it writes none or one that is
+/// not finite: `1e999` is a number to a parser and no size to print at.
+double? _finiteNumber(String? text) {
+  final value = double.tryParse(text?.trim() ?? '');
+  return value == null || !value.isFinite ? null : value;
+}
 
 model.StemDirection _stem(dom.StemValue? value) => switch (value) {
   dom.StemValue.up => model.StemDirection.up,

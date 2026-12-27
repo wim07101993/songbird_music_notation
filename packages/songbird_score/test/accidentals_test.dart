@@ -7,7 +7,7 @@ Chord _quarter(int beat, String pitch) => Chord(
   notes: [Note(pitch: Pitch.parse(pitch))],
 );
 
-Direction _shift(OctaveShiftType type, int beat) => Direction(
+Direction _octaveShiftDirection(OctaveShiftType type, int beat) => Direction(
   position: Fraction(beat, 4),
   types: [OctaveShiftDirection(type)],
 );
@@ -40,10 +40,10 @@ void main() {
     // octave higher, then F natural again. All four stand on the top line.
     Part fourOnOneLine() => _partOf([
       _quarter(0, 'F#5'),
-      _shift(OctaveShiftType.down, 1),
+      _octaveShiftDirection(OctaveShiftType.down, 1),
       _quarter(1, 'F6'),
       _quarter(2, 'F#6'),
-      _shift(OctaveShiftType.stop, 3),
+      _octaveShiftDirection(OctaveShiftType.stop, 3),
       _quarter(3, 'F5'),
     ]);
 
@@ -73,7 +73,7 @@ void main() {
       final part = _partOf([
         _quarter(0, 'F#5')
           ..notes.single.accidental = const Accidental(AccidentalType.sharp),
-        _shift(OctaveShiftType.down, 1),
+        _octaveShiftDirection(OctaveShiftType.down, 1),
         _quarter(1, 'F#6'),
       ]);
       expect(_derivedIn(part, spans: true), [AccidentalType.sharp, null]);
@@ -86,6 +86,18 @@ void main() {
       final passing = _quarter(1, 'G#4')..notes.single.tie = TieState.stopStart;
       final part = _partOf([ending, passing]);
       expect(_derivedIn(part, spans: false), [null, null]);
+    });
+
+    test('is printed on the same pitch struck again after it', () {
+      // The held F sharp prints nothing, so the measure has not been told
+      // that its F is sharp when the next one is struck.
+      final held = _quarter(0, 'F#4')..notes.single.tie = TieState.stop;
+      final part = _partOf([held, _quarter(1, 'F#4'), _quarter(2, 'F#4')]);
+      expect(_derivedIn(part, spans: false), [
+        null,
+        AccidentalType.sharp,
+        null,
+      ]);
     });
   });
 }

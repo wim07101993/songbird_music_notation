@@ -15,6 +15,11 @@ import 'package:songbird_smufl/songbird_smufl.dart';
 /// and hairpins, the words, the tempo and rehearsal marks, the segno and the
 /// coda, and the lines an 8va or a bracket runs along the staff.
 ///
+/// What a direction opens and a later one closes, a hairpin or one of those
+/// lines, is drawn from where it begins to where it ends, and has its two
+/// ends told by [directionSpans]: its end is not a mark with a place of its
+/// own.
+///
 /// They are read along the system, not note by note, and so they are not
 /// drawn as they are met. The staff hands each measure's over with
 /// [addDirectionsOf], and asks for all of them with [draw] once its notes
@@ -40,7 +45,8 @@ class StaffDirectionsBuilder {
   /// The number of the staff within its part, counted from one.
   final int staffNumber;
 
-  /// The lines along the staff of the part: its 8va lines and brackets.
+  /// The lines along the staff of the part: its 8va lines, its brackets
+  /// and its hairpins.
   final DirectionSpans directionSpans;
 
   /// How wide the system is, and where the page ends: the same unless a
@@ -49,10 +55,6 @@ class StaffDirectionsBuilder {
   final double rightMargin;
 
   final List<_PendingDirection> _pendingDirections = [];
-
-  /// Hairpins wait until every direction is placed, because one usually
-  /// starts in a measure and stops in a later one.
-  final List<_PendingWedge> _pendingWedges = [];
 
   /// The measures of the staff on this system, and where a line that began
   /// on the system before picks up again: set by [draw].
@@ -79,7 +81,6 @@ class StaffDirectionsBuilder {
     _drawSpansContinued();
     _placeDirections(above: true, edge: above);
     _placeDirections(above: false, edge: below);
-    _drawWedges();
   }
 
   /// How big the glyphs printed among words are drawn.
@@ -104,8 +105,7 @@ class StaffDirectionsBuilder {
   void addDirectionsOf(StaffMeasure entry) {
     final staffCount = math.max(1, entry.context.staffCount);
     // In the order they happen, and for two at one moment the order the
-    // measure holds them in: a hairpin may end where the next begins, and
-    // its end has to come first. A sort alone does not keep that order.
+    // measure holds them in. A sort alone does not keep that order.
     final directions =
         [
           for (final (index, event) in entry.measure.events.indexed)
@@ -131,7 +131,12 @@ class StaffDirectionsBuilder {
             .whereType<Chord>()
             .where((chord) => chord.position >= direction.position)
             .firstOrNull;
-        if (firstMoved != null) x = entry.slot.xFor(firstMoved.position);
+        // Written after the last note of the measure, the first it moves is
+        // in the next one: the sign stands at the end of this one, past the
+        // note it does not move.
+        x = firstMoved == null
+            ? entry.slot.musicRight
+            : entry.slot.xFor(firstMoved.position);
       }
       _pendingDirections.add(_PendingDirection(direction: direction, x: x));
     }
@@ -165,10 +170,11 @@ class StaffDirectionsBuilder {
   /// can see. Here a direction takes the innermost row it fits in, and only
   /// a genuine overlap opens a new one.
   void _placeDirections({required bool above, required double edge}) {
-    // From left to right, and for two at one place in the order they were
-    // collected in, which is the order they happen in: the end of a hairpin
-    // and the start of the next stand at one x, and drawn the other way
-    // round the second is ended before it has begun.
+    // From left to right. Of those at one place a hairpin comes last, since
+    // it is the one that can be begun after the others: written before the
+    // dynamic it grows from, it was given the place and the dynamic a line
+    // of its own. The rest are in the order they were collected in, which
+    // is the order they happen in.
     final leftToRight =
         [
           for (final (index, pending) in _pendingDirections.indexed)
@@ -176,19 +182,33 @@ class StaffDirectionsBuilder {
               (index, pending),
         ]..sort((a, b) {
           final byPlace = a.$2.x.compareTo(b.$2.x);
-          return byPlace != 0 ? byPlace : a.$1.compareTo(b.$1);
+          if (byPlace != 0) return byPlace;
+          final aIsHairpin = _isBareWedge(a.$2.direction);
+          final bIsHairpin = _isBareWedge(b.$2.direction);
+          if (aIsHairpin != bIsHairpin) return aIsHairpin ? 1 : -1;
+          return a.$1.compareTo(b.$1);
         });
     final mine = [for (final (_, pending) in leftToRight) pending];
     if (mine.isEmpty) return;
 
     // Measured first, because a row's height is the tallest thing in it and
-    // that has to be known before anything is drawn at its baseline.
+    // that has to be known before anything is drawn at its baseline. A dry
+    // run of the drawing is the measure: a hairpin is as wide as it is drawn
+    // on this system.
     final extents = [
-      for (var i = 0; i < mine.length; i++) _extentOfDirection(mine, i),
+      for (final pending in mine)
+        _drawDirectionAt(
+          pending.direction,
+          pending.x,
+          0,
+          above: true,
+          paint: false,
+        ),
     ];
 
     final rowOf = List<int>.filled(mine.length, 0);
     final startX = [for (final pending in mine) pending.x];
+    final endX = List<double>.filled(mine.length, 0);
     final rowRight = <double>[];
     final rowHeight = <double>[];
     for (var i = 0; i < mine.length; i++) {
@@ -207,14 +227,18 @@ class StaffDirectionsBuilder {
       if (left + extent.width > limit) {
         left = math.max(0, limit - extent.width);
       }
+      final isHairpin = _isBareWedge(mine[i].direction);
       var row = 0;
+      // Less a hair: a hairpin ends the gap before the note the next mark
+      // is written at, and the sum of the two is not always that note's x
+      // to the last digit.
       while (row < rowRight.length &&
-          left < rowRight[row] + style.articulationGap) {
+          left < rowRight[row] + style.articulationGap - 0.001) {
         // A hairpin has no left edge of its own — it starts where it starts
         // being drawn — so one that runs into the dynamic it grows from is
         // moved along rather than pushed onto a line of its own. "f" and the
         // hairpin after it are one mark and belong on one line.
-        if (_isBareWedge(mine[i].direction)) {
+        if (isHairpin) {
           left = rowRight[row] + style.articulationGap;
           break;
         }
@@ -226,7 +250,12 @@ class StaffDirectionsBuilder {
       }
       startX[i] = left;
       rowOf[i] = row;
-      rowRight[row] = math.max(rowRight[row], left + extent.width);
+      // Begun later, a hairpin still ends where it is written to: it is the
+      // shorter for it, down to the shortest one that is drawn.
+      endX[i] = isHairpin
+          ? math.max(mine[i].x + extent.width, left + _shortestHairpin)
+          : left + extent.width;
+      rowRight[row] = math.max(rowRight[row], endX[i]);
       rowHeight[row] = math.max(rowHeight[row], extent.height);
     }
 
@@ -247,7 +276,7 @@ class StaffDirectionsBuilder {
           reach[row],
           drawn.reach(
             startX[i] - 0.2,
-            startX[i] + extents[i].width + 0.2,
+            endX[i] + 0.2,
             above: true,
             ignoreTuplets: false,
           ),
@@ -278,7 +307,7 @@ class StaffDirectionsBuilder {
           reach[row],
           drawn.reach(
             startX[i] - 0.2,
-            startX[i] + extents[i].width + 0.2,
+            endX[i] + 0.2,
             above: false,
             ignoreTuplets: false,
           ),
@@ -297,8 +326,7 @@ class StaffDirectionsBuilder {
       for (var i = 0; i < mine.length; i++) {
         for (final element in _spansContinued) {
           final box = element.bounds;
-          if (box.right < startX[i] - 0.2 ||
-              box.left > startX[i] + extents[i].width + 0.2) {
+          if (box.right < startX[i] - 0.2 || box.left > endX[i] + 0.2) {
             continue;
           }
           rowEdge[rowOf[i]] = math.max(
@@ -338,41 +366,6 @@ class StaffDirectionsBuilder {
       direction.types.isNotEmpty &&
       direction.types.every((type) => type is WedgeDirection);
 
-  /// How much room the direction at [index] needs, without drawing it.
-  ///
-  /// A hairpin reaches as far as the stop that closes it, which is a later
-  /// direction rather than anything this one carries, so it is looked up here.
-  ({double width, double height}) _extentOfDirection(
-    List<_PendingDirection> pending,
-    int index,
-  ) {
-    final direction = pending[index].direction;
-    final measured = _drawDirectionAt(
-      direction,
-      pending[index].x,
-      0,
-      above: true,
-      paint: false,
-    );
-    var width = measured.width;
-    for (final type in direction.types) {
-      if (type is! WedgeDirection) continue;
-      if (type.type == WedgeType.stop) continue;
-      var end = systemWidth;
-      for (var j = index + 1; j < pending.length; j++) {
-        final closes = pending[j].direction.types.any(
-          (other) => other is WedgeDirection && other.type == WedgeType.stop,
-        );
-        if (closes) {
-          end = pending[j].x;
-          break;
-        }
-      }
-      width = math.max(width, end - pending[index].x);
-    }
-    return (width: width, height: measured.height);
-  }
-
   /// Draws one direction with its near edge at [y], and reports how much
   /// vertical room it took.
   ///
@@ -396,7 +389,6 @@ class StaffDirectionsBuilder {
     // then puts back what it produced. Keeping a second copy of these sizes
     // only to measure them is how the two drift apart.
     final elementMark = drawn.length;
-    final wedgeMark = _pendingWedges.length;
 
     double glyphHeight(SmuflGlyph glyph) =>
         metrics.glyphTop(glyph) - metrics.glyphBottom(glyph);
@@ -411,9 +403,11 @@ class StaffDirectionsBuilder {
       rowHeight = math.max(rowHeight, switch (type) {
         DynamicsDirection() => style.textFontSize,
         MetronomeDirection() =>
-          glyphHeight(
-                NotationGlyphs.metronomeNote(type.beatUnit),
-              ) *
+          [type.beatUnit, ?type.secondBeatUnit]
+                  .map(
+                    (unit) => glyphHeight(NotationGlyphs.metronomeNote(unit)),
+                  )
+                  .reduce(math.max) *
               _markScale,
         RehearsalDirection() => style.textFontSize * 1.2,
         SegnoDirection() => glyphHeight(NotationGlyphs.segno) * _markScale,
@@ -451,6 +445,32 @@ class StaffDirectionsBuilder {
             );
             cursor += metrics.advanceWidth(glyph);
             used = math.max(used, glyphHeight(glyph) + 0.4);
+          }
+          // A dynamic the format has no name for, and the font no sign: it
+          // is given as text, and written in the slanted letters of one.
+          final inWords = dynamics.otherText?.trim() ?? '';
+          if (inWords.isNotEmpty) {
+            final size = metrics.measureText(
+              inWords,
+              fontSize: style.textFontSize,
+              italic: true,
+              bold: true,
+            );
+            drawn.add(
+              TextElement(
+                text: inWords,
+                origin: Offset(cursor, textBaseline(style.textFontSize)),
+                fontSize: style.textFontSize,
+                italic: true,
+                bold: true,
+                role: ElementRole.dynamics,
+                measuredWidth: size.width,
+                source: direction,
+                owner: direction,
+              ),
+            );
+            cursor += size.width;
+            used = math.max(used, style.textFontSize * 1.3);
           }
           cursorX = cursor + style.articulationGap;
         case final WordsDirection words:
@@ -500,58 +520,11 @@ class StaffDirectionsBuilder {
           used = math.max(used, style.textFontSize * 1.3);
           cursorX += style.articulationGap;
         case final MetronomeDirection metronome:
-          // The beat is a note, drawn from the music font. Written as the
-          // character U+2669 it comes out at the size of a letter, and on most
-          // machines it does not come out at all.
-          final beat = NotationGlyphs.metronomeNote(metronome.beatUnit);
-          final beatY = glyphOrigin(beat, _markScale);
-          drawn.add(
-            GlyphElement(
-              glyph: beat,
-              origin: Offset(cursorX, beatY),
-              role: ElementRole.text,
-              scale: _markScale,
-              size: metrics.glyphSize(beat) * _markScale,
-              aboveOrigin: metrics.glyphTop(beat) * _markScale,
-              source: direction,
-              owner: direction,
-            ),
-          );
-          cursorX += metrics.advanceWidth(beat) * _markScale;
-          used = math.max(used, glyphHeight(beat) * _markScale + 0.4);
-
-          // A dot belongs to the notehead: beside it and at its height, as
-          // on a note in the staff. The note of a tempo mark is drawn with
-          // its head on the glyph's own origin, so that is the dot's height
-          // too. Lifted from there it ends up beside the stem, where it reads
-          // as a speck of dirt rather than as half as long again.
-          if (metronome.beatUnitDots > 0) cursorX += style.dotGap * _markScale;
-          for (var i = 0; i < metronome.beatUnitDots; i++) {
-            const dot = NotationGlyphs.metronomeDot;
-            drawn.add(
-              GlyphElement(
-                glyph: dot,
-                origin: Offset(cursorX, beatY),
-                role: ElementRole.text,
-                scale: _markScale,
-                size: metrics.glyphSize(dot) * _markScale,
-                aboveOrigin: metrics.glyphTop(dot) * _markScale,
-                source: direction,
-                owner: direction,
-              ),
-            );
-            cursorX +=
-                metrics.advanceWidth(dot) * _markScale +
-                style.dotSpacing * _markScale;
-          }
-
-          final text = metronome.perMinute == null
-              ? ''
-              : ' = ${metronome.perMinute!.round()}';
-          if (text.isNotEmpty) {
+          void write(String text) {
             final size = metrics.measureText(
               text,
               fontSize: style.textFontSize,
+              bold: true,
             );
             drawn.add(
               TextElement(
@@ -568,6 +541,72 @@ class StaffDirectionsBuilder {
             used = math.max(used, style.textFontSize * 1.3);
             cursorX += size.width;
           }
+
+          void drawBeatUnit(NoteType unit, {required int dots}) {
+            // The beat is a note, drawn from the music font. Written as the
+            // character U+2669 it comes out at the size of a letter, and on
+            // most machines it does not come out at all.
+            final beat = NotationGlyphs.metronomeNote(unit);
+            final beatY = glyphOrigin(beat, _markScale);
+            drawn.add(
+              GlyphElement(
+                glyph: beat,
+                origin: Offset(cursorX, beatY),
+                role: ElementRole.text,
+                scale: _markScale,
+                size: metrics.glyphSize(beat) * _markScale,
+                aboveOrigin: metrics.glyphTop(beat) * _markScale,
+                source: direction,
+                owner: direction,
+              ),
+            );
+            cursorX += metrics.advanceWidth(beat) * _markScale;
+            used = math.max(used, glyphHeight(beat) * _markScale + 0.4);
+
+            // A dot belongs to the notehead: beside it and at its height, as
+            // on a note in the staff. The note of a tempo mark is drawn with
+            // its head on the glyph's own origin, so that is the dot's
+            // height too. Lifted from there it ends up beside the stem,
+            // where it reads as a speck of dirt rather than as half as long
+            // again.
+            if (dots > 0) cursorX += style.dotGap * _markScale;
+            for (var i = 0; i < dots; i++) {
+              const dot = NotationGlyphs.metronomeDot;
+              drawn.add(
+                GlyphElement(
+                  glyph: dot,
+                  origin: Offset(cursorX, beatY),
+                  role: ElementRole.text,
+                  scale: _markScale,
+                  size: metrics.glyphSize(dot) * _markScale,
+                  aboveOrigin: metrics.glyphTop(dot) * _markScale,
+                  source: direction,
+                  owner: direction,
+                ),
+              );
+              cursorX +=
+                  metrics.advanceWidth(dot) * _markScale +
+                  style.dotSpacing * _markScale;
+            }
+          }
+
+          if (metronome.parentheses) write('(');
+          drawBeatUnit(metronome.beatUnit, dots: metronome.beatUnitDots);
+          // What the beat is equal to: so many of them in a minute, or the
+          // note of the tempo before, where the beat changes and the pulse
+          // does not.
+          final secondBeatUnit = metronome.secondBeatUnit;
+          if (secondBeatUnit != null) {
+            write(' = ');
+            drawBeatUnit(secondBeatUnit, dots: metronome.secondBeatUnitDots);
+          } else if (metronome.perMinute != null) {
+            write(' = ${metronome.perMinute!.round()}');
+          } else if (metronome.perMinuteText != null) {
+            // A tempo that is no plain number, "c. 120" or "132-144", as
+            // the file has it.
+            write(' = ${metronome.perMinuteText}');
+          }
+          if (metronome.parentheses) write(')');
           cursorX += style.articulationGap;
         case final RehearsalDirection rehearsal:
           final fontSize = style.textFontSize * 1.2;
@@ -591,8 +630,17 @@ class StaffDirectionsBuilder {
           used = math.max(used, fontSize * 1.4);
           cursorX += size.width + style.articulationGap;
         case final WedgeDirection wedge:
-          _pendingWedges.add(
-            _PendingWedge(wedge, x, above ? y - 0.9 : y + 0.9, direction),
+          // The end of a hairpin has nothing of its own to print: the
+          // hairpin was drawn to it from where it began. And it begins after
+          // what its direction says before it, the "cresc." it is the
+          // length of.
+          final span = directionSpans.openedBy(direction, wedge);
+          if (span == null) break;
+          cursorX = _drawHairpin(
+            span,
+            cursorX,
+            above ? y - 0.9 : y + 0.9,
+            continued: false,
           );
           used = math.max(used, 2.0);
         case SegnoDirection():
@@ -646,10 +694,7 @@ class StaffDirectionsBuilder {
           break;
       }
     }
-    if (!paint) {
-      drawn.takeBackAfter(elementMark);
-      _pendingWedges.removeRange(wedgeMark, _pendingWedges.length);
-    }
+    if (!paint) drawn.takeBackAfter(elementMark);
     return (width: cursorX - x, height: used);
   }
 
@@ -872,10 +917,15 @@ class StaffDirectionsBuilder {
       final last = span.endMeasure;
       if (last != null && last < first) continue;
       if (_staffPrinting(span.start, staffCount) != staffNumber) continue;
+      // A hairpin nothing ever ends is drawn to the end of the system it
+      // begins on and no further: it is a slip of the file, and not a
+      // crescendo to the end of the piece.
+      final isHairpin = span.opening is WedgeDirection;
+      if (isHairpin && last == null) continue;
 
       final above = span.start.placement == Placement.above;
       final from = _continuedFromX;
-      final to = _lineEndOf(span).x;
+      final to = isHairpin ? _hairpinEndOf(span).x : _lineEndOf(span).x;
       if (to <= from) continue;
       final reach = drawn.reach(from, to, above: above, ignoreTuplets: false);
       final height = switch (span.opening) {
@@ -883,6 +933,7 @@ class StaffDirectionsBuilder {
           (metrics.glyphTop(NotationGlyphs.octaveFigure(size)) -
                   metrics.glyphBottom(NotationGlyphs.octaveFigure(size))) *
               _markScale,
+        WedgeDirection() => 2.0,
         _ => style.textFontSize,
       };
       // The near edge first, as a direction of this system is placed, and
@@ -902,6 +953,13 @@ class StaffDirectionsBuilder {
           _drawOctaveLine(span, from, rowBottom, above: above, continued: true);
         case BracketDirection():
           _drawBracketLine(span, from, rowBottom, continued: true);
+        case WedgeDirection():
+          _drawHairpin(
+            span,
+            from,
+            above ? edge - 0.9 : edge + 0.9,
+            continued: true,
+          );
         default:
           break;
       }
@@ -912,55 +970,78 @@ class StaffDirectionsBuilder {
   /// What is drawn of the lines that run on from the system before.
   final List<LayoutElement> _spansContinued = [];
 
-  /// Joins each hairpin's start to its stop and draws the pair of lines.
-  void _drawWedges() {
-    _PendingWedge? open;
-    for (final pending in _pendingWedges) {
-      switch (pending.wedge.type) {
-        case WedgeType.crescendo:
-        case WedgeType.diminuendo:
-          open = pending;
-        case WedgeType.stop:
-          if (open == null) continue;
-          _addWedge(open, pending.x);
-          open = null;
-        case WedgeType.wedgeContinue:
-          break;
-      }
+  // ----------------------------------------------------------------- hairpins
+
+  /// The shortest a hairpin is drawn, in staff spaces. Shorter than this its
+  /// two lines are not told apart, and it reads as a dash.
+  static const double _shortestHairpin = 2;
+
+  /// How wide a hairpin opens when the file does not say, in tenths of a
+  /// staff space.
+  static const double _hairpinSpread = 15;
+
+  /// Where the hairpin of [span] is written to stop on this system: at its
+  /// own end, or at the edge of the page when it goes on on the next system
+  /// or nothing ever ends it.
+  ({double x, bool isItsEnd}) _hairpinEndOf(DirectionSpan span) {
+    for (final entry in _entries) {
+      if (entry.slot.index != span.endMeasure) continue;
+      final before = span.endPosition;
+      if (before == null) return (x: entry.slot.musicRight, isItsEnd: true);
+      // It leads up to the note it ends at, and stops short of it: a
+      // dynamic is as often as not written under that note.
+      final note = entry.slot.columnPositions[before];
+      return (
+        x: note == null
+            ? entry.slot.xFor(before)
+            : note - style.articulationGap,
+        isItsEnd: true,
+      );
     }
-    if (open != null) _addWedge(open, systemWidth);
+    return (x: systemWidth, isItsEnd: span.endMeasure == null);
   }
 
-  void _addWedge(_PendingWedge open, double endX) {
-    if (endX <= open.x) return;
-    final spread = (open.wedge.spread ?? 15) / 10;
-    final growing = open.wedge.type == WedgeType.crescendo;
-    final y = open.y;
-    final left = growing
-        ? [Offset(open.x, y), Offset(endX, y - spread / 2)]
-        : [Offset(open.x, y - spread / 2), Offset(endX, y)];
-    final right = growing
-        ? [Offset(open.x, y), Offset(endX, y + spread / 2)]
-        : [Offset(open.x, y + spread / 2), Offset(endX, y)];
-    drawn
-      ..add(
+  /// Draws the two lines of the hairpin of [span] from [x] to where it stops
+  /// on this system, about the height [y], and returns the x it reaches.
+  ///
+  /// One arriving from the system before is [continued]. Where a hairpin is
+  /// broken over two systems it is open on both sides of the break, so that
+  /// neither half reads as a whole one: a crescendo goes on half open, and a
+  /// diminuendo leaves off half closed.
+  double _drawHairpin(
+    DirectionSpan span,
+    double x,
+    double y, {
+    required bool continued,
+  }) {
+    final wedge = span.opening;
+    if (wedge is! WedgeDirection) return x;
+    final end = _hairpinEndOf(span);
+    final endX = math.max(end.x, x + _shortestHairpin);
+    final growing = wedge.type == WedgeType.crescendo;
+    // The open end says how wide it is: the start of a diminuendo, the end
+    // of a crescendo. What a file gives for the point is to be ignored, and
+    // there are programs that write nought there.
+    final open = growing ? span.closing : wedge;
+    final stated = open is WedgeDirection ? open.spread : null;
+    final half = (stated == null || stated <= 0 ? _hairpinSpread : stated) / 20;
+    final atLeft = growing ? (continued ? half / 2 : 0.0) : half;
+    final atRight = growing ? half : (end.isItsEnd ? 0.0 : half / 2);
+    for (final side in const [-1, 1]) {
+      drawn.add(
         PolygonElement(
-          points: left,
+          points: [
+            Offset(x, y + side * atLeft),
+            Offset(endX, y + side * atRight),
+          ],
           role: ElementRole.wedge,
           filled: false,
           thickness: style.lines.hairpinThickness,
-          source: open.direction,
-        ),
-      )
-      ..add(
-        PolygonElement(
-          points: right,
-          role: ElementRole.wedge,
-          filled: false,
-          thickness: style.lines.hairpinThickness,
-          source: open.direction,
+          source: span.start,
         ),
       );
+    }
+    return endX;
   }
 }
 
@@ -972,18 +1053,4 @@ class _PendingDirection {
 
   final Direction direction;
   final double x;
-}
-
-class _PendingWedge {
-  _PendingWedge(
-    this.wedge,
-    this.x,
-    this.y,
-    this.direction,
-  );
-
-  final WedgeDirection wedge;
-  final double x;
-  final double y;
-  final Direction direction;
 }

@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:songbird_music_notation/songbird_music_notation.dart';
@@ -283,5 +285,70 @@ void main() {
         );
       }
     }
+  });
+
+  test('what stands high over the first staff of a system is drawn '
+      'when the staff itself is out of view', () async {
+    // A system was looked for by its staff lines and a margin of four
+    // spaces. The words over a note on its ledger lines are further up than
+    // that, and were left out until the staff under them was scrolled in.
+    final measure = Measure(number: '1');
+    measure.attributes
+      ..time = TimeSignature.simple(4, 4)
+      ..clefs[1] = Clef.treble;
+    measure
+      ..add(
+        Chord(
+          position: Fraction.zero,
+          rhythm: const RhythmicDuration(NoteType.whole),
+          notes: [Note(pitch: Pitch.parse('C7'))],
+        ),
+      )
+      ..add(
+        Direction(
+          position: Fraction.zero,
+          placement: Placement.above,
+          types: const [WordsDirection('dolce')],
+        ),
+      );
+    final layout = LayoutEngine(font: font, style: style).layout(
+      Score(
+        parts: [Part(id: 'P1', name: 'Flute')..measures.add(measure)],
+      ),
+      width: 60,
+    );
+    final staff = layout.systems.single.staves.single;
+    final words = staff.elements.whereType<TextElement>().single;
+    final wordsBottom = staff.pageTop + words.bounds.bottom;
+    expect(staff.pageTop - wordsBottom, greaterThan(4.5));
+
+    const staffSpace = 10.0;
+    final inView = Rect.fromLTRB(0, 0, layout.size.width, wordsBottom + 0.2);
+    final recorder = PictureRecorder();
+    final size = layout.size * staffSpace;
+    final canvas = Canvas(recorder, Offset.zero & size);
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = style.colors.background,
+    );
+    ScorePainter(
+      layout: layout,
+      font: font,
+      style: style,
+      staffSpace: staffSpace,
+      visibleArea: () => inView,
+    ).paint(canvas, size);
+    final image = await recorder.endRecording().toImage(
+      size.width.ceil(),
+      size.height.ceil(),
+    );
+    final pixels = (await image.toByteData())!.buffer.asUint8List();
+    var inked = 0;
+    for (var y = 0; y < (inView.bottom * staffSpace).floor(); y++) {
+      for (var x = 0; x < image.width; x++) {
+        if (pixels[(y * image.width + x) * 4] < 128) inked++;
+      }
+    }
+    expect(inked, greaterThan(0), reason: 'the words are in view');
   });
 }

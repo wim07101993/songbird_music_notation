@@ -318,7 +318,7 @@ void main() {
       'is drawn over the top one', () {
     // A file names the staff a symbol was entered on, and so does the editor:
     // the staff of the note that was selected.
-    List<TextElement> symbolsOf({required int staff}) {
+    List<StaffLayout> stavesOfPianoWithSymbolOnStaff(int staff) {
       final piano = Part(id: 'P1', name: 'Piano');
       final measure = Measure(number: '1');
       measure.attributes
@@ -345,21 +345,22 @@ void main() {
         ),
       );
       piano.measures.add(measure);
-      final staves = LayoutEngine(
+      return LayoutEngine(
         font: font,
       ).layout(Score(parts: [piano]), width: 60).systems.single.staves;
-      expect(
-        staves[1].elements.where((e) => e.role == ElementRole.chordSymbol),
-        isEmpty,
-      );
-      return staves[0].elements
-          .whereType<TextElement>()
-          .where((element) => element.role == ElementRole.chordSymbol)
-          .toList();
     }
 
-    final onUpper = symbolsOf(staff: 1);
-    final onLower = symbolsOf(staff: 2);
+    List<TextElement> chordSymbolsOver(StaffLayout staff) => staff.elements
+        .whereType<TextElement>()
+        .where((element) => element.role == ElementRole.chordSymbol)
+        .toList();
+
+    final writtenOnUpper = stavesOfPianoWithSymbolOnStaff(1);
+    final writtenOnLower = stavesOfPianoWithSymbolOnStaff(2);
+    expect(chordSymbolsOver(writtenOnUpper[1]), isEmpty);
+    expect(chordSymbolsOver(writtenOnLower[1]), isEmpty);
+    final onUpper = chordSymbolsOver(writtenOnUpper[0]);
+    final onLower = chordSymbolsOver(writtenOnLower[0]);
     expect(onUpper.map((symbol) => symbol.text).join(), 'Cm7');
     expect(onLower.map((symbol) => symbol.text).join(), 'Cm7');
     expect(onLower.first.origin, onUpper.first.origin);

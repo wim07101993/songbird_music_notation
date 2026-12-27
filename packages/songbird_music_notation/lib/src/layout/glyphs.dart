@@ -353,7 +353,9 @@ abstract final class NotationGlyphs {
   };
 
   /// The strokes of a tremolo, as many as it has: the font cuts one to five.
+  /// One that is not measured has none to count, and is a buzz roll.
   static SmuflGlyph tremolo(Tremolo tremolo) => switch (tremolo.marks) {
+    _ when tremolo.kind == TremoloKind.unmeasured => SmuflGlyphs.buzzRoll,
     <= 1 => SmuflGlyphs.tremolo1,
     2 => SmuflGlyphs.tremolo2,
     3 => SmuflGlyphs.tremolo3,

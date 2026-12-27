@@ -11,7 +11,12 @@ import 'package:songbird_score/songbird_score.dart';
 /// the voices of each staff from one again, and then "voice 1" is two lines
 /// that sound together, one on each staff: read as one, their beams would be
 /// taken to run from staff to staff at every note. Two notes of a voice that
-/// sound at once on different staves are what tells the two apart.
+/// sound at once on different staves are what tells the two apart, and so is
+/// a beam that begins before the one before it has ended: two hands that take
+/// turns, each beamed over the rests in which the other plays.
+///
+/// A beam is drawn between stems, so a group is only one where two of its
+/// chords have a stem.
 List<List<Chord>> beamGroupsAcrossStaves(Measure measure) {
   // The grace notes of a voice are beamed among themselves, between its
   // notes, and are no part of the line this is about.
@@ -34,6 +39,8 @@ List<List<Chord>> beamGroupsAcrossStaves(Measure measure) {
     );
     if (soundsOnTwoStavesAtOnce) continue;
 
+    var isOneLine = true;
+    final ofTheVoice = <List<Chord>>[];
     List<Chord>? group;
     for (final chord in chords) {
       BeamState? state;
@@ -44,6 +51,7 @@ List<List<Chord>> beamGroupsAcrossStaves(Measure measure) {
         case null:
           break;
         case BeamState.begin:
+          if (group != null) isOneLine = false;
           group = [chord];
         case BeamState.continueBeam:
         case BeamState.forwardHook:
@@ -52,12 +60,17 @@ List<List<Chord>> beamGroupsAcrossStaves(Measure measure) {
         case BeamState.end:
           if (group == null) continue;
           group.add(chord);
-          if (group.any((other) => other.staff != chord.staff)) {
-            groups.add(group);
+          final stemmed = group.where(
+            (other) => other.printStem && other.rhythm.type.hasStem,
+          );
+          if (group.any((other) => other.staff != chord.staff) &&
+              stemmed.length > 1) {
+            ofTheVoice.add(group);
           }
           group = null;
       }
     }
+    if (isOneLine) groups.addAll(ofTheVoice);
   }
   return groups;
 }

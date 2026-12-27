@@ -39,10 +39,30 @@ class MusicXmlWriter {
     identification: _identification(score),
     defaults: _defaults(score.defaults),
     credit: [
+      // With its page, what it is and where it stands. A credit of words
+      // alone is one that a program reading the file can neither place nor
+      // tell from the title, and that keeps it from making a title of its
+      // own out of the work's name.
       for (final credit in score.credits)
         dom.Credit(
+          page: credit.page,
           items: [
-            dom.CreditItem(creditWords: dom.FormattedTextId(value: credit)),
+            for (final type in credit.types) dom.CreditItem(creditType: type),
+            for (final words in credit.words)
+              dom.CreditItem(
+                creditWords: dom.FormattedTextId(
+                  value: words.text,
+                  defaultX: words.defaultX,
+                  defaultY: words.defaultY,
+                  justify: dom.LeftCenterRight.parse(words.justify),
+                  halign: dom.LeftCenterRight.parse(words.halign),
+                  valign: dom.Valign.parse(words.valign),
+                  fontFamily: words.fontFamily,
+                  fontSize: _PartWriter._number(words.fontSize),
+                  fontWeight: dom.FontWeight.parse(words.fontWeight),
+                  fontStyle: dom.FontStyle.parse(words.fontStyle),
+                ),
+              ),
           ],
         ),
     ],
@@ -94,6 +114,9 @@ class MusicXmlWriter {
     staffLayout: [
       if (defaults.staffDistance != null)
         dom.StaffLayout(staffDistance: defaults.staffDistance),
+      for (final MapEntry(key: staff, value: distance)
+          in defaults.staffDistanceByStaff.entries)
+        dom.StaffLayout(number: staff, staffDistance: distance),
     ],
     musicFont: defaults.musicFont == null
         ? null
@@ -306,6 +329,10 @@ class _PartWriter {
   final Map<model.MusicalEvent, List<model.Spanner>> _startsAt = {};
   final Map<model.MusicalEvent, List<model.Spanner>> _endsAt = {};
 
+  /// The number each slur is written with of which one end has been written
+  /// and the other is still to come.
+  final Map<model.Slur, int> _numbersOfHalfWrittenSlurs = {};
+
   List<dom.ScorePartwisePartMeasure> write() {
     final measures = <dom.ScorePartwisePartMeasure>[];
     for (var index = 0; index < part.measures.length; index++) {
@@ -380,13 +407,16 @@ class _PartWriter {
         if (!change.position.isZero) change,
     ]..sort((a, b) => a.position.compareTo(b.position));
 
+    // A measure that holds nothing is still a line to write: the changes
+    // that fall inside it are written along the first line, and without one
+    // they would be left out.
     final groups = _voiceGroups(measure);
+    if (groups.isEmpty) groups.add(_VoiceGroup(1, 1));
     var cursor = model.Fraction.zero;
     var pendingChanges = [...laterChanges];
 
     for (var groupIndex = 0; groupIndex < groups.length; groupIndex++) {
       final group = groups[groupIndex];
-      if (group.events.isEmpty) continue;
 
       if (!cursor.isZero) {
         items.add(
@@ -396,13 +426,23 @@ class _PartWriter {
       }
 
       for (final event in group.events) {
-        // Mid-measure attribute changes are written once, in the first voice
-        // that reaches them.
+        // Mid-measure attribute changes are written once, along the first
+        // line, each before the first thing of that line that comes at or
+        // after it. That may be back inside the note the line has just
+        // written: a change under a note that is still sounding.
         if (groupIndex == 0) {
           while (pendingChanges.isNotEmpty &&
               pendingChanges.first.position <= event.position) {
             final change = pendingChanges.removeAt(0);
-            if (change.position > cursor) {
+            if (change.position < cursor) {
+              items.add(
+                dom.MusicDataItem(
+                  backup: dom.Backup(
+                    duration: _divisions(cursor - change.position),
+                  ),
+                ),
+              );
+            } else if (change.position > cursor) {
               items.add(
                 dom.MusicDataItem(
                   forward: dom.Forward(
@@ -410,8 +450,8 @@ class _PartWriter {
                   ),
                 ),
               );
-              cursor = change.position;
             }
+            cursor = change.position;
             items.add(
               dom.MusicDataItem(
                 attributes: _writeAttributes(
@@ -423,6 +463,21 @@ class _PartWriter {
           }
         }
 
+        // A note or a rest that begins before the one written last has
+        // ended: a second line under the same voice number, or a note that
+        // was made longer than the room it had. It is written from where it
+        // begins, not from where the cursor was left.
+        if (event.position < cursor &&
+            (event is model.Chord || event is model.Rest)) {
+          items.add(
+            dom.MusicDataItem(
+              backup: dom.Backup(
+                duration: _divisions(cursor - event.position),
+              ),
+            ),
+          );
+          cursor = event.position;
+        }
         if (event.position > cursor) {
           items.add(
             dom.MusicDataItem(
@@ -463,9 +518,9 @@ class _PartWriter {
       }
 
       if (groupIndex == 0) {
-        // The changes the first voice has no event at or after: under a note
-        // it is still holding, or past its last one. Each is written where it
-        // stands, which may be back inside that note.
+        // The changes the first line has nothing at or after: under its last
+        // note, or past it. Each is written where it stands, which may be
+        // back inside that note.
         for (final change in pendingChanges) {
           if (change.position < cursor) {
             items.add(
@@ -633,8 +688,15 @@ class _PartWriter {
     transpose: [
       for (final entry in attributes.transposes.entries)
         dom.Transpose(
+          // The octaves are those of the letter names, and the semitones
+          // are what is left once they are taken off: not the semitones
+          // within an octave, which are another count where the file gave
+          // no letter names and seven semitones down is no step at all.
           diatonic: entry.value.interval.diatonicSteps % 7,
-          chromatic: (entry.value.interval.chromaticSemitones % 12).toDouble(),
+          chromatic:
+              (entry.value.interval.chromaticSemitones -
+                      12 * (entry.value.interval.diatonicSteps / 7).floor())
+                  .toDouble(),
           octaveChange: (entry.value.interval.diatonicSteps / 7).floor(),
           doubleValue: entry.value.doubled ? dom.Double() : null,
           number: entry.key == model.allStaves ? null : entry.key,
@@ -957,6 +1019,34 @@ class _PartWriter {
     );
   }
 
+  /// The number [slur] is written with, at the end of it that is being
+  /// written.
+  ///
+  /// Its own, unless a slur that is half written has that number: a file
+  /// tells two slurs that are open at once apart by their numbers and by
+  /// nothing else, and the slurs of a score built in code are all number 1
+  /// unless they were told otherwise. It then takes the lowest number that
+  /// is free, of the sixteen a file has.
+  int _writtenNumberOf(model.Slur slur) {
+    final halfWritten = _numbersOfHalfWrittenSlurs.remove(slur);
+    if (halfWritten != null) return halfWritten;
+
+    final taken = _numbersOfHalfWrittenSlurs.values.toSet();
+    var number = slur.number;
+    if (taken.contains(number)) {
+      for (var free = 1; free <= 16; free++) {
+        if (taken.contains(free)) continue;
+        number = free;
+        break;
+      }
+    }
+    // One that begins and ends on the same chord is written whole at once.
+    if (!identical(slur.start, slur.end)) {
+      _numbersOfHalfWrittenSlurs[slur] = number;
+    }
+    return number;
+  }
+
   /// The `<notations>` of the first note of a chord, which carries what is
   /// said of the chord as a whole along with what is its own.
   dom.Notations? _writeNotations(model.Chord chord, model.Note note) {
@@ -972,7 +1062,7 @@ class _PartWriter {
           dom.NotationsItem(
             slur: dom.Slur(
               type: dom.StartStopContinue.stop,
-              number: spanner.number,
+              number: _writtenNumberOf(spanner),
             ),
           ),
         );
@@ -986,7 +1076,7 @@ class _PartWriter {
             // which is where a reader looks for it.
             slur: dom.Slur(
               type: dom.StartStopContinue.start,
-              number: spanner.number,
+              number: _writtenNumberOf(spanner),
               placement: switch (spanner.placement) {
                 model.Placement.above => dom.AboveBelow.above,
                 model.Placement.below => dom.AboveBelow.below,
@@ -1497,7 +1587,7 @@ class _PartWriter {
             value: words.text,
             fontStyle: dom.FontStyle.parse(words.fontStyle),
             fontWeight: dom.FontWeight.parse(words.fontWeight),
-            fontSize: words.fontSize == null ? null : _number(words.fontSize!),
+            fontSize: _number(words.fontSize),
           ),
         );
       case final model.WedgeDirection wedge:
@@ -1515,6 +1605,14 @@ class _PartWriter {
         );
       case final model.MetronomeDirection metronome:
         final secondBeatUnit = metronome.secondBeatUnit;
+        // A mark has to say what its note is equal to, or it is not one a
+        // program that checks the file will take: where the score says
+        // neither a number, nor words in place of one, nor a second note,
+        // it is written equal to nothing.
+        final perMinute =
+            _number(metronome.perMinute) ??
+            metronome.perMinuteText ??
+            (secondBeatUnit == null ? '' : null);
         return dom.DirectionTypeItem(
           metronome: dom.Metronome(
             parentheses: metronome.parentheses ? dom.YesNo.yes : null,
@@ -1522,11 +1620,9 @@ class _PartWriter {
               dom.MetronomeItem(beatUnit: _noteTypeValue(metronome.beatUnit)),
               for (var i = 0; i < metronome.beatUnitDots; i++)
                 dom.MetronomeItem(beatUnitDot: dom.Empty()),
-              if (metronome.perMinute != null)
+              if (perMinute != null)
                 dom.MetronomeItem(
-                  perMinute: dom.PerMinute(
-                    value: _number(metronome.perMinute!),
-                  ),
+                  perMinute: dom.PerMinute(value: perMinute),
                 ),
               if (secondBeatUnit != null) ...[
                 dom.MetronomeItem(beatUnit: _noteTypeValue(secondBeatUnit)),
@@ -1563,7 +1659,8 @@ class _PartWriter {
               model.PedalType.resume => dom.PedalType.resume,
             },
             line: pedal.line ? dom.YesNo.yes : null,
-            // Said either way: left out, it is read as a sign that is there.
+            // Said either way: left out, it is read as there beside no
+            // line and as not there beside one.
             sign: pedal.sign ? dom.YesNo.yes : dom.YesNo.no,
           ),
         );
@@ -1626,8 +1723,12 @@ class _PartWriter {
   double _divisions(model.Fraction value) =>
       (value * model.Fraction(divisions * 4)).toDouble();
 
-  static String _number(double value) =>
-      value == value.roundToDouble() ? '${value.toInt()}' : '$value';
+  /// [value] as a file writes a number, or nothing where there is none to
+  /// write: no file can say infinity.
+  static String? _number(double? value) {
+    if (value == null || !value.isFinite) return null;
+    return value == value.roundToDouble() ? '${value.toInt()}' : '$value';
+  }
 
   /// The `line-type` of a slur, a tie or a bracket; left unsaid for a solid
   /// one, which is what a reader assumes.
@@ -1739,14 +1840,6 @@ dom.Fermata _fermata(model.Fermata fermata) => dom.Fermata(
       : dom.UprightInverted.upright,
 );
 
-/// The element for a technique a chord is told to use, or nothing for one
-/// that is not written from the chord.
-///
-/// Five are kept on the notehead with what they say (which finger, which
-/// string) and are written from there. Seven more need a value the model does
-/// not keep, having only that there was one: where a hammer-on begins and
-/// ends, how far a string is bent, which hole is covered. Written without
-/// it, they would say something the source never did.
 dom.Syllabic _syllabicValue(model.Syllabic syllabic) => switch (syllabic) {
   model.Syllabic.single => dom.Syllabic.single,
   model.Syllabic.begin => dom.Syllabic.begin,

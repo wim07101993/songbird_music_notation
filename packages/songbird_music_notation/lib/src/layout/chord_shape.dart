@@ -101,6 +101,36 @@ class ChordShape {
     return false;
   }
 
+  /// Whether another voice that sounds with [chord] on its staff in
+  /// [measure] has a notehead across its stem to the right, read in [clef]
+  /// on a staff of [lineCount] lines.
+  ///
+  /// What [chord] writes past the notes of that voice, its dots when it has
+  /// stepped aside for it, goes past that notehead as well.
+  static bool otherVoiceReachesRightIn(
+    Chord chord,
+    Measure measure,
+    Clef clef, {
+    required int lineCount,
+  }) {
+    for (final event in measure.events) {
+      if (event is! Chord || identical(event, chord)) continue;
+      if (event.staff != chord.staff || event.voice == chord.voice) continue;
+      if (event.position != chord.position) continue;
+      if (event.isGrace != chord.isGrace) continue;
+      if (!event.isPrinted) continue;
+      if (ChordShape.of(
+        event,
+        measure,
+        clef,
+        lineCount: lineCount,
+      ).reachesRight) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Whether [chord] moves aside for [other], sounding at the same moment in
   /// another voice of the same staff.
   ///

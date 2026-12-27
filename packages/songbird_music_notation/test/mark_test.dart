@@ -141,6 +141,117 @@ void main() {
     );
   });
 
+  group('a tempo mark', () {
+    /// What is drawn of the tempo mark [metronome] is written as, from left
+    /// to right: the text of its words and the name of each glyph.
+    List<String> drawnOf(String metronome) {
+      final staff = LayoutEngine(font: font)
+          .layout(
+            scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  <direction placement="above"><direction-type>$metronome</direction-type></direction>
+  ${noteXml('C5', type: 'whole', duration: 16)}
+</measure>
+'''),
+            width: 80,
+          )
+          .systems
+          .single
+          .staves
+          .single;
+      final mark = staff.elements
+          .where((element) => element.owner is Direction)
+          .toList();
+      mark.sort((a, b) => a.bounds.left.compareTo(b.bounds.left));
+      return [
+        for (final element in mark)
+          switch (element) {
+            TextElement(:final text) => text,
+            GlyphElement(:final glyph) => glyph.name,
+            _ => '?',
+          },
+      ];
+    }
+
+    test('is written between the parentheses the file asks for', () {
+      // Most files that give a tempo in words give the number after it in
+      // parentheses, and they were left out.
+      expect(
+        drawnOf('''
+<metronome parentheses="yes">
+  <beat-unit>quarter</beat-unit><per-minute>120</per-minute>
+</metronome>'''),
+        [
+          '(',
+          NotationGlyphs.metronomeNote(NoteType.quarter).name,
+          ' = 120',
+          ')',
+        ],
+      );
+    });
+
+    test('gives a tempo that is no plain number as the file has it', () {
+      // "About 120", or a range. It was read as no tempo at all, and the
+      // note was drawn with nothing after it.
+      expect(
+        drawnOf('''
+<metronome>
+  <beat-unit>quarter</beat-unit><per-minute>c. 120</per-minute>
+</metronome>'''),
+        [NotationGlyphs.metronomeNote(NoteType.quarter).name, ' = c. 120'],
+      );
+    });
+
+    test('that sets one note equal to another draws them both', () {
+      // "Dotted quarter = half", where the beat changes and the pulse does
+      // not. Only the first note was drawn, with nothing after it.
+      expect(
+        drawnOf('''
+<metronome>
+  <beat-unit>quarter</beat-unit><beat-unit-dot/>
+  <beat-unit>half</beat-unit>
+</metronome>'''),
+        [
+          NotationGlyphs.metronomeNote(NoteType.quarter).name,
+          NotationGlyphs.metronomeDot.name,
+          ' = ',
+          NotationGlyphs.metronomeNote(NoteType.half).name,
+        ],
+      );
+    });
+  });
+
+  test('a dynamic the font has no sign for is written in words', () {
+    // A file gives a dynamic outside the list of the format as text, and
+    // nothing was drawn of it.
+    final staff = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  <direction placement="below"><direction-type>
+    <dynamics><other-dynamics>sfzp</other-dynamics></dynamics>
+  </direction-type></direction>
+  ${noteXml('C5', type: 'whole', duration: 16)}
+</measure>
+'''),
+          width: 80,
+        )
+        .systems
+        .single
+        .staves
+        .single;
+    final written = staff.elements.whereType<TextElement>().singleWhere(
+      (element) => element.text == 'sfzp',
+    );
+    expect(written.role, ElementRole.dynamics);
+    expect(written.italic, isTrue);
+    expect(written.bounds.top, greaterThan(staff.geometry.height));
+    final head = staff.elements.whereType<GlyphElement>().singleWhere(
+      (element) => element.role == ElementRole.notehead,
+    );
+    expect(written.bounds.left, closeTo(head.origin.dx, 0.01));
+  });
+
   group('words at the end of a system', () {
     /// Four quarters with [text] written over the last of them.
     Score scoreEndingIn(String text, {Placement? placement}) {
@@ -403,7 +514,7 @@ void main() {
   test('a tuplet that begins on a rest is bracketed from the rest', () {
     // A triplet of a rest and two notes, as a file writes it: the rest is
     // counted in the three like a note, and the bracket begins over it.
-    String third(String sounding, {String tuplet = ''}) =>
+    String tripletEighthXml(String sounding, {String tuplet = ''}) =>
         '''
 <note>$sounding<duration>4</duration><voice>1</voice><type>eighth</type>
   <time-modification><actual-notes>3</actual-notes>
@@ -418,7 +529,8 @@ void main() {
   <attributes><divisions>12</divisions>
     <time><beats>2</beats><beat-type>4</beat-type></time>
     <clef><sign>G</sign><line>2</line></clef></attributes>
-  ${third('<rest/>', tuplet: 'start')}${third(g)}${third(g, tuplet: 'stop')}
+  ${tripletEighthXml('<rest/>', tuplet: 'start')}${tripletEighthXml(g)}
+  ${tripletEighthXml(g, tuplet: 'stop')}
   <note>$g<duration>12</duration><voice>1</voice><type>quarter</type></note>
 </measure>'''),
           width: 60,
@@ -443,6 +555,71 @@ void main() {
     // Over the rest and the notes, or under them, and not through either.
     expect(bracket.overlaps(rest), isFalse);
     expect(bracket.overlaps(heads[0]), isFalse);
+  });
+
+  test('a tuplet that begins on a rest the file hides has its bracket', () {
+    // Two notes of a triplet and a rest that is not printed, which keeps
+    // its place all the same. There was no rest to begin the bracket over,
+    // and neither the bracket nor the number was drawn: two eighths in the
+    // time of one quarter.
+    final part = Part(id: 'P1', name: 'Flute');
+    final measure = Measure(number: '1');
+    measure.attributes
+      ..time = TimeSignature.simple(2, 4)
+      ..clefs[1] = Clef.treble;
+    const eighthOfThree = RhythmicDuration(
+      NoteType.eighth,
+      timeModification: TimeModification.triplet,
+    );
+    final rest = Rest(
+      position: Fraction.zero,
+      rhythm: eighthOfThree,
+      printObject: false,
+    );
+    final notes = [
+      for (final twelfth in const [1, 2])
+        Chord(
+          position: Fraction(twelfth, 12),
+          rhythm: eighthOfThree,
+          notes: [Note(pitch: Pitch.parse('A4'))],
+        ),
+    ];
+    measure
+      ..add(rest)
+      ..add(notes.first)
+      ..add(notes.last)
+      ..add(
+        Rest(
+          position: Fraction(1, 4),
+          rhythm: const RhythmicDuration(NoteType.quarter),
+        ),
+      );
+    part
+      ..measures.add(measure)
+      ..spanners.add(Tuplet(start: rest, end: notes.last));
+
+    final system = LayoutEngine(
+      font: font,
+    ).layout(Score(parts: [part]), width: 60).systems.single;
+    final staff = system.staves.single;
+    final drawn = staff.elements
+        .where((element) => element.role == ElementRole.tuplet)
+        .toList();
+    expect(drawn.whereType<TextElement>().single.text, '3');
+    final bracket = drawn
+        .map((element) => element.bounds)
+        .reduce((a, b) => a.expandToInclude(b));
+    final heads = [
+      for (final element in staff.elements)
+        if (element.role == ElementRole.notehead) element.bounds,
+    ]..sort((a, b) => a.left.compareTo(b.left));
+    // From where the rest would be to the last of the notes.
+    expect(
+      bracket.left,
+      closeTo(system.measures.single.xFor(Fraction.zero), 0.2),
+    );
+    expect(bracket.right, closeTo(heads.last.right, 0.2));
+    expect(bracket.overlaps(heads.first), isFalse);
   });
 
   test('a chord to be spread carries the sign that says so', () {
@@ -841,6 +1018,317 @@ void main() {
         if (element.role == ElementRole.wedge) element.source,
     };
     expect(hairpins, hasLength(20));
+    // And each where it is written: every one of them was begun a little
+    // later than the one before it had been, and the last ran past the end
+    // of the staff.
+    final lines =
+        system.staves.single.elements
+            .whereType<PolygonElement>()
+            .where((element) => element.role == ElementRole.wedge)
+            .toList()
+          ..sort((a, b) => a.points.first.dx.compareTo(b.points.first.dx));
+    expect(
+      lines.last.points.last.dx,
+      lessThan(system.measures.last.musicRight + 0.01),
+    );
+    for (var i = 2; i < lines.length; i += 2) {
+      expect(
+        lines[i].points.first.dx,
+        greaterThanOrEqualTo(lines[i - 1].points.last.dx),
+      );
+    }
+  });
+
+  group('a hairpin', () {
+    String wedge(String type, {String attributes = '', String before = ''}) =>
+        '''
+<direction$attributes>$before<direction-type>
+  <wedge type="$type"/></direction-type></direction>''';
+
+    String dynamic(String mark) => '''
+<direction placement="below"><direction-type>
+  <dynamics><$mark/></dynamics></direction-type></direction>''';
+
+    SystemLayout engrave(String measures, {int measuresPerSystem = 4}) =>
+        LayoutEngine(
+          font: font,
+          style: EngravingStyle.fromFont(
+            font,
+          ).copyWith(measuresPerSystem: measuresPerSystem),
+        ).layout(scoreOfMeasures(measures), width: 80).systems.first;
+
+    /// The two lines of each hairpin on [staff], from left to right.
+    List<List<PolygonElement>> hairpinsOf(StaffLayout staff) {
+      final lines = <Object, List<PolygonElement>>{};
+      for (final element in staff.elements.whereType<PolygonElement>()) {
+        if (element.role != ElementRole.wedge) continue;
+        (lines[element.source!] ??= []).add(element);
+      }
+      return lines.values.toList()..sort(
+        (a, b) => a.first.points.first.dx.compareTo(b.first.points.first.dx),
+      );
+    }
+
+    double leftOf(List<PolygonElement> hairpin) =>
+        hairpin.first.points.first.dx;
+    double rightOf(List<PolygonElement> hairpin) =>
+        hairpin.first.points.last.dx;
+    double openingAtLeftOf(List<PolygonElement> hairpin) =>
+        (hairpin.first.points.first.dy - hairpin.last.points.first.dy).abs();
+    double openingAtRightOf(List<PolygonElement> hairpin) =>
+        (hairpin.first.points.last.dy - hairpin.last.points.last.dy).abs();
+
+    List<double> noteXs(StaffLayout staff) => [
+      for (final head in staff.elements.whereType<GlyphElement>())
+        if (head.role == ElementRole.notehead) head.origin.dx,
+    ]..sort();
+
+    test('is drawn on the side its start is written on', () {
+      // A file need not say of the end of a hairpin which side of the staff
+      // it is on, and the programs that leave it out are read as saying
+      // under. Each side then paired the starts and the ends it was given
+      // itself: of two hairpins over a staff neither was drawn, and one
+      // alone ran to the end of the line.
+      final staff = engrave('''
+<measure number="1">${attributesXml()}
+  ${wedge('crescendo', attributes: ' placement="above"')}
+  ${noteXml('C5')}${noteXml('D5')}${wedge('stop')}${noteXml('E5')}${noteXml('F5')}
+</measure>
+<measure number="2">
+  ${wedge('diminuendo', attributes: ' placement="above"')}
+  ${noteXml('C5')}${noteXml('D5')}${wedge('stop')}${noteXml('E5')}${noteXml('F5')}
+</measure>
+''').staves.single;
+      final hairpins = hairpinsOf(staff);
+      final notes = noteXs(staff);
+      expect(hairpins, hasLength(2));
+      for (final (index, hairpin) in hairpins.indexed) {
+        expect(
+          hairpin.every((line) => line.bounds.bottom < 0),
+          isTrue,
+          reason: 'over the staff',
+        );
+        expect(leftOf(hairpin), closeTo(notes[index * 4], 0.01));
+        expect(rightOf(hairpin), greaterThan(notes[index * 4 + 1]));
+        expect(rightOf(hairpin), lessThan(notes[index * 4 + 2]));
+      }
+    });
+
+    test('that is not ended on its system goes on on the next', () {
+      // The end of one that began on the system before had nothing to end
+      // there, and the second half of the hairpin was left out. Where it is
+      // broken a crescendo is open already, and opens further.
+      final systems =
+          LayoutEngine(
+                font: font,
+                style: EngravingStyle.fromFont(
+                  font,
+                ).copyWith(measuresPerSystem: 2),
+              )
+              .layout(
+                scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('C5', type: 'whole', duration: 16)}
+</measure>
+<measure number="2">
+  ${noteXml('C5', type: 'half', duration: 8)}
+  ${wedge('crescendo', attributes: ' placement="below"')}
+  ${noteXml('D5', type: 'half', duration: 8)}
+</measure>
+<measure number="3">
+  ${noteXml('C5', type: 'half', duration: 8)}
+  ${wedge('stop')}
+  ${noteXml('D5', type: 'half', duration: 8)}
+</measure>
+<measure number="4">
+  ${noteXml('C5', type: 'whole', duration: 16)}
+</measure>
+'''),
+                width: 80,
+              )
+              .systems;
+      expect(systems, hasLength(2));
+      final begun = hairpinsOf(systems.first.staves.single).single;
+      final goesOn = hairpinsOf(systems.last.staves.single).single;
+
+      expect(
+        leftOf(begun),
+        closeTo(noteXs(systems.first.staves.single)[2], 0.01),
+      );
+      expect(rightOf(begun), closeTo(systems.first.width, 0.01));
+      expect(openingAtLeftOf(begun), 0);
+      expect(openingAtRightOf(begun), greaterThan(0.3));
+
+      final notes = noteXs(systems.last.staves.single);
+      expect(leftOf(goesOn), lessThan(notes[0]));
+      expect(rightOf(goesOn), greaterThan(notes[0]));
+      expect(rightOf(goesOn), lessThan(notes[1]));
+      expect(openingAtLeftOf(goesOn), greaterThan(0.3));
+      expect(openingAtRightOf(goesOn), greaterThan(openingAtLeftOf(goesOn)));
+    });
+
+    test('begins and ends between two notes when it is written there', () {
+      // A swell under one long note begins after the note has and ends
+      // before it does. The moment had no place on the page of its own and
+      // was given that of the note before it: this one was drawn from the
+      // first half note to the second and not from a quarter past the one to
+      // a quarter past the other.
+      String at(int quarter, String direction) =>
+          '<forward><duration>${quarter * 4}</duration></forward>'
+          '$direction'
+          '<backup><duration>${quarter * 4}</duration></backup>';
+      final system = engrave('''
+<measure number="1">${attributesXml()}
+  ${at(1, wedge('crescendo', attributes: ' placement="below"'))}
+  ${at(3, wedge('stop'))}
+  ${noteXml('C5', type: 'half', duration: 8)}
+  ${noteXml('D5', type: 'half', duration: 8)}
+</measure>
+''');
+      final staff = system.staves.single;
+      final notes = noteXs(staff);
+      final hairpin = hairpinsOf(staff).single;
+      expect(leftOf(hairpin), closeTo((notes[0] + notes[1]) / 2, 0.01));
+      expect(
+        rightOf(hairpin),
+        closeTo((notes[1] + system.measures.single.musicRight) / 2, 0.01),
+      );
+    });
+
+    test('and the dynamic it leads to are written on one line', () {
+      // As most programs write it: the end of the crescendo, the forte and
+      // the start of the diminuendo at one moment. The end was given a place
+      // in the line as if it were a mark, so the forte after it was moved
+      // down a line, and the hairpin after that along by its width.
+      final staff = engrave('''
+<measure number="1">${attributesXml()}
+  ${dynamic('p')}${wedge('crescendo', attributes: ' placement="below"')}
+  ${noteXml('C5')}${noteXml('D5')}
+  ${wedge('stop')}${dynamic('f')}
+  ${wedge('diminuendo', attributes: ' placement="below"')}
+  ${noteXml('E5')}${noteXml('F5')}
+</measure>
+<measure number="2">
+  ${wedge('stop')}${dynamic('p')}
+  ${noteXml('C5', type: 'whole', duration: 16)}
+</measure>
+''').staves.single;
+      final dynamics = staff.elements
+          .whereType<GlyphElement>()
+          .where((element) => element.role == ElementRole.dynamics)
+          .toList();
+      expect(dynamics, hasLength(3));
+      expect(
+        dynamics
+            .map(
+              (mark) => (mark.origin.dy - metrics.glyphBottom(mark.glyph))
+                  .toStringAsFixed(2),
+            )
+            .toSet(),
+        hasLength(1),
+        reason: 'the three dynamics stand on one line',
+      );
+
+      final hairpins = hairpinsOf(staff);
+      expect(hairpins, hasLength(2));
+      expect(leftOf(hairpins[0]), greaterThan(dynamics[0].bounds.right));
+      expect(rightOf(hairpins[0]), lessThan(dynamics[1].bounds.left));
+      expect(leftOf(hairpins[1]), greaterThan(dynamics[1].bounds.right));
+      expect(rightOf(hairpins[1]), lessThan(dynamics[2].bounds.left));
+    });
+
+    test('is as wide as its open end says', () {
+      // The width a file gives at the point of a hairpin is to be ignored,
+      // and there are programs that write nought there for every crescendo:
+      // it was read as the width of the whole and the hairpin drawn as one
+      // flat line.
+      List<PolygonElement> hairpinOf(String start, String stop) => hairpinsOf(
+        engrave('''
+<measure number="1">${attributesXml()}
+  <direction placement="below"><direction-type>$start</direction-type></direction>
+  ${noteXml('C5', type: 'half', duration: 8)}
+  <direction><direction-type>$stop</direction-type></direction>
+  ${noteXml('D5', type: 'half', duration: 8)}
+</measure>
+''').staves.single,
+      ).single;
+
+      final growing = hairpinOf(
+        '<wedge type="crescendo" spread="0"/>',
+        '<wedge type="stop" spread="20"/>',
+      );
+      expect(openingAtLeftOf(growing), 0);
+      expect(openingAtRightOf(growing), closeTo(2, 0.01));
+
+      final withoutWidth = hairpinOf(
+        '<wedge type="crescendo" spread="0"/>',
+        '<wedge type="stop"/>',
+      );
+      expect(openingAtRightOf(withoutWidth), closeTo(1.5, 0.01));
+
+      final fading = hairpinOf(
+        '<wedge type="diminuendo" spread="20"/>',
+        '<wedge type="stop" spread="0"/>',
+      );
+      expect(openingAtLeftOf(fading), closeTo(2, 0.01));
+      expect(openingAtRightOf(fading), 0);
+    });
+
+    test('begins after the words it is written with', () {
+      // "cresc." and the hairpin that shows how far it goes, in one
+      // direction: the hairpin was begun where the direction is and drawn
+      // through the word.
+      final system = engrave('''
+<measure number="1">${attributesXml()}
+  ${wedge('crescendo', attributes: ' placement="below"', before: '<direction-type><words>cresc.</words></direction-type>')}
+  ${noteXml('C5', type: 'half', duration: 8)}
+  ${noteXml('D5', type: 'half', duration: 8)}
+</measure>
+<measure number="2">
+  ${noteXml('C5', type: 'whole', duration: 16)}
+</measure>
+<measure number="3">
+  ${noteXml('C5', type: 'whole', duration: 16)}${wedge('stop')}
+</measure>
+''');
+      final staff = system.staves.single;
+      final word = staff.elements.whereType<TextElement>().singleWhere(
+        (element) => element.text == 'cresc.',
+      );
+      final hairpin = hairpinsOf(staff).single;
+      expect(leftOf(hairpin), greaterThan(word.bounds.right));
+      expect(
+        rightOf(hairpin),
+        closeTo(system.measures.last.musicRight, 0.01),
+      );
+    });
+
+    test('is not drawn shorter than it can be read', () {
+      // Between a piano and the forte on the very next note there is no
+      // room for one. Begun after the piano it would end before it began,
+      // and nothing was drawn of it.
+      final staff = engrave('''
+<measure number="1">${attributesXml()}
+  ${dynamic('pp')}${wedge('crescendo', attributes: ' placement="below"')}
+  ${noteXml('C5', type: '16th', duration: 1)}
+  ${wedge('stop')}${dynamic('ff')}
+  ${noteXml('D5', type: '16th', duration: 1)}
+  ${noteXml('E5', type: 'eighth', duration: 2)}
+  ${noteXml('F5', dots: 1, type: 'half', duration: 12)}
+</measure>
+''').staves.single;
+      final hairpin = hairpinsOf(staff).single;
+      expect(rightOf(hairpin) - leftOf(hairpin), greaterThanOrEqualTo(2));
+      final marks = [
+        for (final element in staff.elements)
+          if (element.role == ElementRole.dynamics) element.bounds,
+      ];
+      for (final mark in marks) {
+        for (final line in hairpin) {
+          expect(line.bounds.overlaps(mark), isFalse);
+        }
+      }
+    });
   });
 }
 

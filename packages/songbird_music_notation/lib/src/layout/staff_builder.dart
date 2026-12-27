@@ -31,6 +31,7 @@ class UndrawnStem {
   const UndrawnStem({
     required this.chord,
     required this.x,
+    required this.xTurnedRound,
     required this.top,
     required this.bottom,
     required this.up,
@@ -41,6 +42,10 @@ class UndrawnStem {
 
   /// Where the stem stands, in the x of the system.
   final double x;
+
+  /// Where it stands when it is drawn the other way than [up] says: on the
+  /// other side of the notes.
+  final double xTurnedRound;
 
   /// The y of the highest and of the lowest notehead of [chord], in its
   /// staff.
@@ -130,6 +135,7 @@ class StaffContentBuilder {
     required this.spanners,
     required this.directionSpans,
     required this.multiMeasureRests,
+    required this.bowedAboveWhereBegun,
     this.endingsPart,
     this.beamsAcrossStaves = const [],
     this.otherStaves = const [],
@@ -164,6 +170,16 @@ class StaffContentBuilder {
 
   /// The runs of silent measures the score writes as one bar each.
   final MultiMeasureRests multiMeasureRests;
+
+  /// Whether each slur and tie that runs on past the end of its system was
+  /// bowed above its notes there, for the staves of the systems after it.
+  ///
+  /// One map for all the staves of a layout: the staff that draws the
+  /// beginning of such a curve writes its side down, and the staff that
+  /// draws its end on the next system bows it the same way. Left to itself
+  /// each half goes by the stem of the note it has, and the two need not
+  /// agree.
+  final Map<Spanner, bool> bowedAboveWhereBegun;
 
   /// The part whose volta brackets are drawn over this staff, or null when
   /// none are.
@@ -220,6 +236,7 @@ class StaffContentBuilder {
         UndrawnStem(
           chord: chord,
           x: placement.stemX,
+          xTurnedRound: _stemX(placement, up: !placement.stemUp),
           top: placement.topY,
           bottom: placement.bottomY,
           up: placement.stemUp,
@@ -227,20 +244,26 @@ class StaffContentBuilder {
         ),
   ];
 
-  /// The slurs drawn from this staff to another staff of its instrument.
-  final Set<LayoutElement> _slursToOtherStaves = Set.identity();
+  /// What is drawn from this staff to another staff of its instrument: a
+  /// slur or a tie that ends there, and the bracket and the number of a
+  /// tuplet that does.
+  final Set<LayoutElement> _drawnToOtherStaves = Set.identity();
 
-  /// Whether a slur of this staff ends on another staff that it was not told
-  /// of, and so is not drawn yet.
-  bool _hasSlurToUnknownStaff = false;
+  /// What is drawn from this staff to another staff of its instrument, in
+  /// the y of this staff.
+  Iterable<LayoutElement> get drawnToOtherStaves => _drawnToOtherStaves;
 
-  /// Whether a beam or a slur joins this staff to another staff of its
-  /// instrument, which it can only write clear of, or draw, when it is built
-  /// again with [beamsAcrossStaves] and [otherStaves].
+  /// Whether a slur, a tie or a tuplet of this staff ends on another staff
+  /// that it was not told of, and so is not drawn yet.
+  bool _hasSpannerToUnknownStaff = false;
+
+  /// Whether a beam, a slur, a tie or a tuplet joins this staff to another
+  /// staff of its instrument, which it can only write clear of, or draw,
+  /// when it is built again with [beamsAcrossStaves] and [otherStaves].
   bool get isJoinedToAnotherStaff =>
       _beamedAcrossStaves.isNotEmpty ||
-      _hasSlurToUnknownStaff ||
-      _slursToOtherStaves.isNotEmpty;
+      _hasSpannerToUnknownStaff ||
+      _drawnToOtherStaves.isNotEmpty;
 
   /// The articulations, ornaments and fermatas of each chord, held back until
   /// the beams are drawn: a beamed note's stem is only as long as its beam
@@ -330,13 +353,49 @@ class StaffContentBuilder {
     // The beams to another staff are the system's to draw. They are among
     // what is drawn here only until the staff is finished, so that all that
     // follows keeps clear of them as it does of the staff's own beams.
+    // Of their stems only those of this staff's own notes: the stems of the
+    // other hand stand between the staves, and taken for ink of this one
+    // they sent its marks and its words past the other staff.
     for (final element in beamsAcrossStaves) {
-      _drawn.add(element);
       if (element is LineElement && element.role == ElementRole.stem) {
-        _placements[element.owner]?.stemEndY = element.to.dy;
+        final placement = _placements[element.owner];
+        if (placement == null) continue;
+        // The system may have turned the stem round to reach the beam, and
+        // what is written by the note goes by the stem that is drawn.
+        placement
+          ..stemUp = element.to.dy < element.from.dy
+          ..stemX = element.from.dx
+          ..stemEndY = element.to.dy;
       }
+      _drawn.add(element);
     }
-    for (final pending in _pendingRests) {
+    // From the inside out. A rest of a voice between two others stays
+    // between them, in whatever they leave, and the rests of the voices
+    // around it move away from what is there: drawn last, it was written
+    // onto the rests of both.
+    bool isOfVoiceBetweenTwoOthers(_PendingRest pending) {
+      final others = {
+        for (final event in pending.entry.events)
+          if (event.voice != pending.rest.voice &&
+              (event is Chord || event is Rest))
+            event.voice,
+      };
+      final above = others.where(
+        (voice) => _isVoiceWrittenAbove(
+          pending.entry,
+          voice,
+          thanVoice: pending.rest.voice,
+        ),
+      );
+      return above.isNotEmpty && above.length < others.length;
+    }
+
+    for (final pending in [
+      ..._pendingRests.where(isOfVoiceBetweenTwoOthers),
+      ..._pendingRests.where(
+        (pending) => !isOfVoiceBetweenTwoOthers(pending),
+      ),
+    ]) {
       if (isUnderBeamOfItsVoice(pending)) continue;
       _drawRest(pending.rest, pending.x, pending.entry);
     }
@@ -353,13 +412,13 @@ class StaffContentBuilder {
     }
 
     // Everything is drawn before the extents are known, so they are measured
-    // from the result rather than predicted. A slur to another staff is left
-    // out: it lies across the room between the two, and counted as something
-    // that room has to hold, it would push the staves apart by its own
-    // height.
+    // from the result rather than predicted. What is drawn to another staff
+    // is left out: it lies across the room between the two or past the
+    // other one, and counted as something the room between them has to hold,
+    // it would push the staves apart by its own height.
     for (final element in _drawn) {
       if (element.role == ElementRole.staffLine) continue;
-      if (_slursToOtherStaves.contains(element)) continue;
+      if (_drawnToOtherStaves.contains(element)) continue;
       final bounds = element.bounds;
       _contentTop = math.max(_contentTop, -bounds.top);
       _contentBottom = math.max(
@@ -447,7 +506,8 @@ class StaffContentBuilder {
     final graceOffsets = <Chord, double>{};
     final graceTotal = <Fraction, double>{};
     for (final event in entry.events) {
-      if (event is! Chord || !event.isGrace) continue;
+      // A hidden one that takes no room was given none.
+      if (event is! Chord || !event.isGrace || !event.takesSpace) continue;
       graceTotal[event.position] =
           (graceTotal[event.position] ?? 0) +
           spacing.graceNoteWidth(
@@ -471,7 +531,7 @@ class StaffContentBuilder {
     }
     final graceCursor = <Fraction, double>{};
     for (final event in entry.events) {
-      if (event is! Chord || !event.isGrace) continue;
+      if (event is! Chord || !event.isGrace || !event.takesSpace) continue;
       final used = graceCursor[event.position] ?? 0.0;
       // Its notehead stands after what the grace note itself has on its
       // left: the sharp and the finger number of the second of two are
@@ -755,8 +815,12 @@ class StaffContentBuilder {
     final shape = geometry ?? BarlineMetrics.of(barline, style, metrics);
     if (shape.pieces.isEmpty) return;
 
-    final top = _geometry.lineY(lineCount);
-    final bottom = _geometry.lineY(1);
+    // From the top line of the staff to the bottom one. A staff of one line
+    // has no height for it to run through, and its barlines reach a space to
+    // either side of the line, as they are written in a percussion part.
+    final beyond = lineCount == 1 ? 1.0 : 0.0;
+    final top = _geometry.lineY(lineCount) - beyond;
+    final bottom = _geometry.lineY(1) + beyond;
     final source = barline ?? measure;
     final dashed =
         barline?.style == BarStyle.dashed || barline?.style == BarStyle.dotted;
@@ -1000,11 +1064,22 @@ class StaffContentBuilder {
         .fold(leftmost, (found, sign) => math.min(found, sign.bounds.left));
     // A chord that has stepped aside still puts its dots past the voice it
     // stepped out of the way of, which is the room the measure reserved for
-    // them and where a reader reads them. And one with a notehead across its
-    // stem puts them past that notehead, not through it.
+    // them and where a reader reads them: past the notehead of that voice
+    // that is across its stem, where it has one. And a chord with a notehead
+    // across its own stem puts them past that notehead, not through it.
+    final headsOfOtherVoice = !aside
+        ? 0
+        : ChordShape.otherVoiceReachesRightIn(
+            chord,
+            entry.measure,
+            clef,
+            lineCount: lineCount,
+          )
+        ? 2
+        : 1;
     final rightmost =
         placements.values.fold(
-          x + noteheadWidth * (aside ? 1 : 0),
+          x + noteheadWidth * headsOfOtherVoice,
           (found, offset) => math.max(found, offset.dx),
         ) +
         noteheadWidth;
@@ -1282,9 +1357,11 @@ class StaffContentBuilder {
     }
   }
 
-  void _drawStem(Chord chord, _ChordPlacement placement) {
-    final glyph = NotationGlyphs.notehead(chord.rhythm.type);
-    final anchor = placement.stemUp
+  /// Where the middle of the stem of the chord at [placement] stands when
+  /// it goes [up] from the notes, and when it goes down from them.
+  double _stemX(_ChordPlacement placement, {required bool up}) {
+    final glyph = NotationGlyphs.notehead(placement.chord.rhythm.type);
+    final anchor = up
         ? metrics.stemUpAnchor(glyph)
         : metrics.stemDownAnchor(glyph);
     // The font names the point where the *side* of the stem meets the
@@ -1293,10 +1370,18 @@ class StaffContentBuilder {
     // stem stands outside the notehead, which is what makes the two read as
     // separate shapes stuck together.
     final thickness = style.lines.stemThickness * placement.scale;
-    final stemX =
-        placement.x +
+    return placement.x +
         anchor.dx * placement.scale +
-        (placement.stemUp ? -thickness / 2 : thickness / 2);
+        (up ? -thickness / 2 : thickness / 2);
+  }
+
+  void _drawStem(Chord chord, _ChordPlacement placement) {
+    final glyph = NotationGlyphs.notehead(chord.rhythm.type);
+    final anchor = placement.stemUp
+        ? metrics.stemUpAnchor(glyph)
+        : metrics.stemDownAnchor(glyph);
+    final thickness = style.lines.stemThickness * placement.scale;
+    final stemX = _stemX(placement, up: placement.stemUp);
     final attachY = placement.stemUp ? placement.bottomY : placement.topY;
     final length = style.stemLength * placement.scale;
     final endY = placement.stemUp
@@ -1695,10 +1780,13 @@ class StaffContentBuilder {
 
   /// Draws the strokes of the tremolo of [chord], through its stem.
   ///
-  /// Half way along the stem, and nearer the notes where a flag or a beam
-  /// has the far end of it. A note without a stem has them where its stem
-  /// would be: over it. The two notes of a tremolo between them are each
-  /// given the strokes on their own stem.
+  /// In the middle of what the stem has free, between the notehead it leaves
+  /// and the flag or the beams at its far end, and against the notehead side
+  /// of that where the strokes are longer than it. A note without a stem has
+  /// them where its stem would be, over it or under it, which is the side its
+  /// accents are not on: and what is set past the stem of a chord is set past
+  /// them. The two notes of a tremolo between them are each given the strokes
+  /// on their own stem.
   void _drawTremolo(Chord chord, _ChordPlacement placement) {
     final tremolo = chord.tremolo;
     if (tremolo == null) return;
@@ -1707,14 +1795,30 @@ class StaffContentBuilder {
     final double centre;
     final double bottom;
     if (chord.rhythm.type.hasStem && chord.printStem) {
+      // Along the stem from the notes: up is towards smaller y.
+      final outwards = placement.stemUp ? -1 : 1;
       final head = placement.stemUp ? placement.topY : placement.bottomY;
-      final alongStem =
-          chord.rhythm.type.flagCount > 0 || chord.beams.isNotEmpty ? 0.4 : 0.5;
+      final levels = chord.rhythm.type.flagCount;
+      final thickness = style.lines.beamThickness * placement.scale;
+      final taken = levels == 0
+          ? 0.0
+          : chord.isBeamed
+          ? levels * thickness +
+                (levels - 1) * style.lines.beamSpacing * placement.scale
+          : placement.scale;
+      final nearest = head + outwards * (0.5 * placement.scale + 0.1);
+      final farthest = placement.stemEndY - outwards * taken;
+      final middle = (farthest - nearest).abs() >= height
+          ? (nearest + farthest) / 2
+          : nearest + outwards * height / 2;
       centre = placement.stemX;
-      bottom = head + (placement.stemEndY - head) * alongStem + height / 2;
+      bottom = middle + height / 2;
     } else {
       centre = placement.x + placement.noteheadWidth / 2;
-      bottom = placement.topY - 1;
+      bottom = placement.stemUp
+          ? placement.topY - 1
+          : placement.bottomY + 1 + height;
+      placement.stemEndY = placement.stemUp ? bottom - height : bottom;
     }
     _drawn.add(
       _markAt(
@@ -1992,6 +2096,48 @@ class StaffContentBuilder {
     }
   }
 
+  /// Whether [voice] is written above [thanVoice] in the measure of [entry].
+  ///
+  /// A file numbers its voices in the order it enters them, the melody, the
+  /// bass and then the line between them as often as not, so the number is
+  /// the last thing to go by. The stems the score states say it first, up for
+  /// the upper of two voices: not the ones it leaves to the layout, which are
+  /// turned by the pitch of each note, down for a high voice. Between two
+  /// voices stemmed the same way it is where their notes of the measure are.
+  bool _isVoiceWrittenAbove(
+    StaffMeasure entry,
+    int voice, {
+    required int thanVoice,
+  }) {
+    final lines = <int, ({int stemsUp, double height, int chords})>{};
+    for (final event in entry.events) {
+      final placement = _placements[event];
+      if (placement == null || placement.chord.isGrace) continue;
+      final line = lines[event.voice] ?? (stemsUp: 0, height: 0.0, chords: 0);
+      lines[event.voice] = (
+        stemsUp:
+            line.stemsUp +
+            switch (placement.chord.stem) {
+              StemDirection.up => 1,
+              StemDirection.down => -1,
+              StemDirection.none || StemDirection.double => 0,
+            },
+        height: line.height + (placement.topY + placement.bottomY) / 2,
+        chords: line.chords + 1,
+      );
+    }
+    final own = lines[thanVoice];
+    final other = lines[voice];
+    if (own != null && other != null) {
+      if (other.stemsUp > 0 && own.stemsUp < 0) return true;
+      if (other.stemsUp < 0 && own.stemsUp > 0) return false;
+      final ownHeight = own.height / own.chords;
+      final otherHeight = other.height / other.chords;
+      if (otherHeight != ownHeight) return otherHeight < ownHeight;
+    }
+    return voice < thanVoice;
+  }
+
   /// How far down [rest] is moved to stand clear of the other voices of the
   /// staff, given the [box] it has when it is alone there.
   ///
@@ -2012,8 +2158,15 @@ class StaffContentBuilder {
     // A beam slopes, and the box around a steep one covers much of a staff, so
     // only the stretch over or under the rest is in its way.
     Rect beamAlongRest(BeamElement beam) {
-      final Offset(dx: from, dy: start) = beam.left;
-      final Offset(dx: to, dy: end) = beam.right;
+      // From its end on the left to the one on the right, which are not
+      // always the ones it names so: a beam between two notes written at one
+      // moment may join a stem to one that stands left of it.
+      final (
+        Offset(dx: from, dy: start),
+        Offset(dx: to, dy: end),
+      ) = beam.left.dx <= beam.right.dx
+          ? (beam.left, beam.right)
+          : (beam.right, beam.left);
       double centreAt(double x) =>
           to == from ? start : start + (end - start) * (x - from) / (to - from);
       final left = (box.left - reach).clamp(from, to);
@@ -2057,35 +2210,8 @@ class StaffContentBuilder {
             )
             .toList();
 
-    // Which of the other voices are written above the rest's own. A file
-    // numbers its voices in the order it enters them, the melody, the bass
-    // and then the line between them as often as not, so the number is the
-    // last thing to go by. The stems say it first, up for the upper of two
-    // voices; between two voices stemmed the same way it is where their notes
-    // of this measure are.
-    final lines = <int, ({int stemsUp, double height, int chords})>{};
-    for (final event in entry.events) {
-      final placement = _placements[event];
-      if (placement == null || placement.chord.isGrace) continue;
-      final line = lines[event.voice] ?? (stemsUp: 0, height: 0.0, chords: 0);
-      lines[event.voice] = (
-        stemsUp: line.stemsUp + (placement.stemUp ? 1 : -1),
-        height: line.height + (placement.topY + placement.bottomY) / 2,
-        chords: line.chords + 1,
-      );
-    }
-    bool isWrittenAbove(int voice) {
-      final own = lines[rest.voice];
-      final other = lines[voice];
-      if (own != null && other != null) {
-        if (other.stemsUp > 0 && own.stemsUp < 0) return true;
-        if (other.stemsUp < 0 && own.stemsUp > 0) return false;
-        final ownHeight = own.height / own.chords;
-        final otherHeight = other.height / other.chords;
-        if (otherHeight != ownHeight) return otherHeight < ownHeight;
-      }
-      return voice < rest.voice;
-    }
+    bool isWrittenAbove(int voice) =>
+        _isVoiceWrittenAbove(entry, voice, thanVoice: rest.voice);
 
     // Between a voice above and one below, a rest is written in the middle of
     // what they leave, however little that is: put on the far side of either
@@ -2230,7 +2356,9 @@ class StaffContentBuilder {
   /// which is unreadable; engravers put them on one baseline clear of the
   /// music, and so does this.
   void _drawDeferred() {
-    final music = _drawn.extent;
+    // A slur to another staff is not what the words go under: it leaves the
+    // staff, across the room between the two.
+    final music = _drawn.extentWithout(_drawnToOtherStaves);
     var below = math.max(music.bottom, _geometry.lineY(1)) + style.lyricGap;
     var above =
         math.min(music.top, _geometry.lineY(lineCount)) - style.lyricGap;
@@ -2554,10 +2682,18 @@ class StaffContentBuilder {
   /// is the beam that decides where the stem ends. So stems are held back in
   /// [_drawStem] and drawn here instead.
   void _drawBeams(List<StaffMeasure> measures) {
-    for (final run in _beamRuns(measures)) {
+    for (final written in _beamRuns(measures)) {
+      // Only the chords that were drawn: one with nothing to stand on has no
+      // stem for the beam to reach.
+      final run = [
+        for (final chord in written)
+          if (_placements.containsKey(chord)) chord,
+      ];
       if (run.length < 2) continue;
-      final placements = [for (final chord in run) ?_placements[chord]];
-      if (placements.length < 2) continue;
+      // A beam is held by stems, and notes the file writes without any have
+      // none for it.
+      if (run.every((chord) => !chord.printStem)) continue;
+      final placements = [for (final chord in run) _placements[chord]!];
 
       final stemUp = placements.first.stemUp;
       final first = placements.first;
@@ -2851,29 +2987,85 @@ class StaffContentBuilder {
   /// until the notes they attach to have been placed.
   void _drawSpanners() {
     final slurs = <Slur>[];
+    // Hammer-ons and pull-offs, which wait for the slurs: one written under
+    // a slur has that slur for its curve.
+    final ofTheLeftHand =
+        <
+          ({
+            Spanner spanner,
+            int startNoteIndex,
+            int endNoteIndex,
+            String letter,
+            Placement? placement,
+          })
+        >[];
     for (final spanner in spanners.touching([
       ..._placements.keys,
       ..._restBoxes.keys,
     ])) {
-      // A tuplet may begin or end on a rest, which is counted in it like a
-      // note, and the bracket then reaches over the rest.
       if (spanner is Tuplet) {
-        final ends = [
-          for (final event in [spanner.start, spanner.end])
-            switch (event) {
-              Rest() => _restBoxes[event],
-              _ => switch (_placements[event]) {
-                null => null,
-                final placement => Rect.fromLTRB(
-                  placement.x,
-                  math.min(placement.topY, placement.stemEndY),
-                  placement.x + placement.noteheadWidth,
-                  math.max(placement.bottomY, placement.stemEndY),
-                ),
-              },
-            },
-        ];
-        _drawTuplet(spanner, ends.first, ends.last);
+        var start = _boxATupletClearsAt(spanner.start);
+        var end = _boxATupletClearsAt(spanner.end);
+        final drawnBefore = _drawn.length;
+        // One that ends on another staff of the instrument is written by
+        // the staff it begins on, once that staff has been told where the
+        // other ended up: each staff looked for both ends among its own
+        // notes, and neither wrote it.
+        final endsOnAnotherStaff =
+            start != null &&
+            end == null &&
+            spanner.end.staff != staffNumber &&
+            _xOffStaff(spanner.end) != null;
+        if (endsOnAnotherStaff) {
+          final endStaff = _staffHolding(spanner.end);
+          final theirs = endStaff?.drawn._boxATupletClearsAt(spanner.end);
+          if (endStaff == null || theirs == null) {
+            _hasSpannerToUnknownStaff = true;
+            continue;
+          }
+          // Clear of what that staff has drawn under the bracket as well,
+          // on the side the bracket is on.
+          final above = spanner.placement == Placement.above;
+          final reach =
+              endStaff.drawn._drawn.reach(
+                start.left,
+                theirs.right,
+                above: above,
+              ) +
+              endStaff.below;
+          final lowered = theirs.shift(Offset(0, endStaff.below));
+          end = Rect.fromLTRB(
+            lowered.left,
+            above ? math.min(lowered.top, reach) : lowered.top,
+            lowered.right,
+            above ? lowered.bottom : math.max(lowered.bottom, reach),
+          );
+        }
+        // An end that the file hides keeps its place and has nothing drawn
+        // at it. The bracket runs to where it would stand, at the height of
+        // its other end.
+        final placeOfHidden = metrics.advanceWidth(
+          NotationGlyphs.notehead(NoteType.quarter),
+        );
+        if (start == null && end != null) {
+          final x = spanner.start.staff == staffNumber
+              ? _xOffStaff(spanner.start)
+              : null;
+          if (x != null) {
+            start = Rect.fromLTRB(x, end.top, x + placeOfHidden, end.bottom);
+          }
+        } else if (end == null && start != null) {
+          final x = spanner.end.staff == staffNumber
+              ? _xOffStaff(spanner.end)
+              : null;
+          if (x != null) {
+            end = Rect.fromLTRB(x, start.top, x + placeOfHidden, start.bottom);
+          }
+        }
+        _drawTuplet(spanner, start, end);
+        if (endsOnAnotherStaff) {
+          _drawnToOtherStaves.addAll(_drawn.skip(drawnBefore));
+        }
         continue;
       }
       final start = _placements[spanner.start];
@@ -2886,16 +3078,28 @@ class StaffContentBuilder {
       // the edges of the page.
       if (start == null && _xOffStaff(spanner.start) != null) continue;
       if (end == null && _xOffStaff(spanner.end) != null) {
-        if (spanner is! Slur) continue;
+        // A slur, or a tie that hands a note to the other hand. What is
+        // played on one string has both its notes on one staff.
+        final isTieToAnotherStaff =
+            spanner is Tie && spanner.end.staff != staffNumber;
+        if (spanner is! Slur && !isTieToAnotherStaff) continue;
         if (_staffHolding(spanner.end) == null) {
-          _hasSlurToUnknownStaff = true;
+          _hasSpannerToUnknownStaff = true;
           continue;
         }
       }
 
       switch (spanner) {
         case final Tie tie:
-          _drawTie(tie, start, end);
+          final endStaff = end == null ? _staffHolding(tie.end) : null;
+          final onTheOtherStaff = endStaff?.drawn._placements[tie.end];
+          if (endStaff == null || onTheOtherStaff == null) {
+            _drawTie(tie, start, end);
+          } else {
+            final drawnBefore = _drawn.length;
+            _drawTie(tie, start, onTheOtherStaff.loweredBy(endStaff.below));
+            _drawnToOtherStaves.addAll(_drawn.skip(drawnBefore));
+          }
         case final Slur slur:
           slurs.add(slur);
         case HammerOn(
@@ -2904,30 +3108,26 @@ class StaffContentBuilder {
           :final text,
           :final placement,
         ):
-          _drawHammerOnOrPullOff(
-            spanner,
-            start,
-            end,
+          ofTheLeftHand.add((
+            spanner: spanner,
             startNoteIndex: startNoteIndex,
             endNoteIndex: endNoteIndex,
             letter: text ?? 'H',
             placement: placement,
-          );
+          ));
         case PullOff(
           :final startNoteIndex,
           :final endNoteIndex,
           :final text,
           :final placement,
         ):
-          _drawHammerOnOrPullOff(
-            spanner,
-            start,
-            end,
+          ofTheLeftHand.add((
+            spanner: spanner,
             startNoteIndex: startNoteIndex,
             endNoteIndex: endNoteIndex,
             letter: text ?? 'P',
             placement: placement,
-          );
+          ));
         case Tuplet():
           break;
       }
@@ -2959,6 +3159,18 @@ class StaffContentBuilder {
       }
       _drawSlur(slur, _placements[slur.start], end, endStaff: endStaff);
     }
+
+    for (final technique in ofTheLeftHand) {
+      _drawHammerOnOrPullOff(
+        technique.spanner,
+        _placements[technique.spanner.start],
+        _placements[technique.spanner.end],
+        startNoteIndex: technique.startNoteIndex,
+        endNoteIndex: technique.endNoteIndex,
+        letter: technique.letter,
+        placement: technique.placement,
+      );
+    }
   }
 
   /// The other staff of the instrument that [event] was drawn on, if this
@@ -2967,10 +3179,40 @@ class StaffContentBuilder {
     MusicalEvent event,
   ) {
     for (final staff in otherStaves) {
-      if (staff.drawn._placements.containsKey(event)) return staff;
+      if (staff.drawn._placements.containsKey(event) ||
+          staff.drawn._restBoxes.containsKey(event)) {
+        return staff;
+      }
     }
     return null;
   }
+
+  /// What the bracket of a tuplet that begins or ends on [event] has to be
+  /// clear of there, or null when [event] is not drawn on this staff.
+  ///
+  /// A tuplet may begin or end on a rest, which is counted in it like a
+  /// note, and the bracket then reaches over the rest. A note is cleared
+  /// with its stem.
+  Rect? _boxATupletClearsAt(MusicalEvent event) => switch (event) {
+    Rest() => _restBoxes[event],
+    _ => switch (_placements[event]) {
+      null => null,
+      // Among the strings a figure is read as a fret, so on a tablature the
+      // bracket and its number go past all of them.
+      final placement when placement.tablature => Rect.fromLTRB(
+        placement.x,
+        0,
+        placement.x + placement.noteheadWidth,
+        _geometry.height,
+      ),
+      final placement => Rect.fromLTRB(
+        placement.x,
+        math.min(placement.topY, placement.stemEndY),
+        placement.x + placement.noteheadWidth,
+        math.max(placement.bottomY, placement.stemEndY),
+      ),
+    },
+  };
 
   /// How far a slur reaches across this system.
   double _slurSpan(Slur slur) {
@@ -3035,7 +3277,7 @@ class StaffContentBuilder {
 
   void _drawTie(Tie tie, _ChordPlacement? start, _ChordPlacement? end) {
     final anchor = start ?? end!;
-    final above = switch (tie.placement) {
+    var above = switch (tie.placement) {
       Placement.above => true,
       Placement.below => false,
       null => switch (tie.orientation) {
@@ -3044,6 +3286,10 @@ class StaffContentBuilder {
         LineOrientation.auto => _isOutsideAbove(tie) ?? !anchor.stemUp,
       },
     };
+    // One that began on the system before goes on as it began there, and
+    // one that goes on onto the next says how it began.
+    if (start == null) above = bowedAboveWhereBegun[tie] ?? above;
+    if (end == null) bowedAboveWhereBegun[tie] = above;
     final startNote = start == null
         ? null
         : _noteAt(start, tie.startNoteIndex, tie.start);
@@ -3051,7 +3297,10 @@ class StaffContentBuilder {
         ? null
         : _noteAt(end, tie.endNoteIndex, tie.end);
 
+    // Each end at the height of its own note: they are one height on one
+    // staff, and not where the note is held into the other hand.
     final y = startNote?.dy ?? endNote?.dy ?? anchor.topY;
+    final toY = endNote?.dy ?? y;
     final fromX = start != null
         ? (startNote?.dx ?? start.x) + start.noteheadWidth
         : (_xOffStaff(tie.start) ?? _continuedFromX);
@@ -3062,7 +3311,7 @@ class StaffContentBuilder {
 
     _addCurve(
       from: Offset(fromX + 0.2, y + (above ? -0.6 : 0.6)),
-      to: Offset(toX - 0.2, y + (above ? -0.6 : 0.6)),
+      to: Offset(toX - 0.2, toY + (above ? -0.6 : 0.6)),
       above: above,
       role: ElementRole.tie,
       source: tie,
@@ -3077,6 +3326,10 @@ class StaffContentBuilder {
   /// On the side of the noteheads, as a tie is, unless the file says which:
   /// on the side of the stems the curve would begin in the stem of its first
   /// note. A tablature has no stems, and has it above.
+  ///
+  /// Guitar music often writes a slur over the same notes as well. That slur
+  /// is then the curve, and the letter goes past it: a second curve under it
+  /// said nothing more, and the slur was drawn through the letter.
   void _drawHammerOnOrPullOff(
     Spanner spanner,
     _ChordPlacement? start,
@@ -3087,11 +3340,26 @@ class StaffContentBuilder {
     required Placement? placement,
   }) {
     final anchor = start ?? end!;
-    final above = switch (placement) {
-      Placement.above => true,
-      Placement.below => false,
-      null => anchor.tablature || !anchor.stemUp,
-    };
+    CurveElement? slurOverBoth;
+    if (start != null && end != null) {
+      for (final curve in _drawn.whereType<CurveElement>()) {
+        final source = curve.source;
+        if (source is Slur &&
+            source.start.voice == spanner.start.voice &&
+            curve.start.dx <= start.x + start.noteheadWidth &&
+            curve.end.dx >= end.x) {
+          slurOverBoth = curve;
+          break;
+        }
+      }
+    }
+    final above = slurOverBoth != null
+        ? slurOverBoth.control1.dy < slurOverBoth.start.dy
+        : switch (placement) {
+            Placement.above => true,
+            Placement.below => false,
+            null => anchor.tablature || !anchor.stemUp,
+          };
     final startNote = start == null
         ? null
         : _noteAt(start, startNoteIndex, spanner.start);
@@ -3109,15 +3377,17 @@ class StaffContentBuilder {
     final clear = above ? -0.6 : 0.6;
     final fromY = (startNote?.dy ?? endNote?.dy ?? anchor.topY) + clear;
     final toY = (endNote?.dy ?? startNote?.dy ?? anchor.topY) + clear;
-    _addCurve(
-      from: Offset(fromX + 0.2, fromY),
-      to: Offset(toX - 0.2, toY),
-      above: above,
-      role: ElementRole.technique,
-      source: spanner,
-      height: 0.8,
-      lineStyle: LineStyle.solid,
-    );
+    if (slurOverBoth == null) {
+      _addCurve(
+        from: Offset(fromX + 0.2, fromY),
+        to: Offset(toX - 0.2, toY),
+        above: above,
+        role: ElementRole.technique,
+        source: spanner,
+        height: 0.8,
+        lineStyle: LineStyle.solid,
+      );
+    }
     // The letter is written once, where the curve begins.
     if (start == null || letter.isEmpty) return;
 
@@ -3192,6 +3462,10 @@ class StaffContentBuilder {
           (decorates ? null : _isOutsideAbove(slur)) ?? !anchor.stemUp,
       },
     };
+    // One that began on the system before goes on as it began there, and
+    // one that goes on onto the next says how it began.
+    if (start == null) above = bowedAboveWhereBegun[slur] ?? above;
+    if (end == null && endStaff == null) bowedAboveWhereBegun[slur] = above;
     final fromX = start != null
         ? start.x + start.noteheadWidth / 2
         : (_xOffStaff(slur.start) ?? _continuedFromX);
@@ -3388,7 +3662,7 @@ class StaffContentBuilder {
       minimum: math.min(clearance, math.max(style.slurHeight, span / 2)),
       lineStyle: slur.lineStyle,
     );
-    if (endStaff != null) _slursToOtherStaves.add(_drawn.last);
+    if (endStaff != null) _drawnToOtherStaves.add(_drawn.last);
   }
 
   /// Where an event of this part sits in this system, wherever it is drawn.
@@ -3454,6 +3728,7 @@ class StaffContentBuilder {
   /// themselves and everything written tight against them.
   static bool _slurClears(ElementRole role) => switch (role) {
     ElementRole.notehead ||
+    ElementRole.tabNumber ||
     ElementRole.accidental ||
     ElementRole.parenthesis ||
     ElementRole.augmentationDot ||
@@ -3684,7 +3959,7 @@ class _ChordPlacement {
 
   final double x;
   final double noteheadWidth;
-  final bool stemUp;
+  bool stemUp;
 
   /// y of the highest notehead; smaller than [bottomY] because y grows down.
   final double topY;

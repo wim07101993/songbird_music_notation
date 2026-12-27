@@ -138,6 +138,9 @@ class LayoutEngine {
     return MeasuredScore._(
       score: score,
       measuredBy: this,
+      measuresOfEachPart: [
+        for (final part in score.parts) part.measures.length,
+      ],
       contextsByPart: contextsByPart,
       spannerIndex: spannerIndex,
       directionSpans: directionSpans,
@@ -151,13 +154,20 @@ class LayoutEngine {
   ///
   /// This is what is left to do when only the width has changed, as it does
   /// with every frame of a window being resized. [measured] has to come from
-  /// [measure] of this engine, and the score has to be as it was then.
+  /// [measure] of this engine, and the score has to be as it was then: one
+  /// that has another number of parts or of measures since is refused.
   ScoreLayout layoutMeasured(MeasuredScore measured, {required double width}) {
     if (!identical(measured._measuredBy, this)) {
       throw ArgumentError.value(
         measured,
         'measured',
         'was measured by another engine, in a font or a style of its own',
+      );
+    }
+    if (!measured.scoreHasKeptItsMeasures) {
+      throw StateError(
+        'The score has gained or lost a part or a measure since it was '
+        'measured. Measure it again.',
       );
     }
     final score = measured.score;
@@ -197,6 +207,9 @@ class LayoutEngine {
     final systems = <SystemLayout>[];
     // The parts an earlier system has already named in full.
     final namedParts = Set<Part>.identity();
+    // The side each slur and tie that is broken over two systems was bowed
+    // to on the first of them.
+    final bowedAboveWhereBegun = Map<Spanner, bool>.identity();
     var y = style.pageMargin + headerHeight;
 
     for (var systemIndex = 0; systemIndex < breaks.length; systemIndex++) {
@@ -215,6 +228,7 @@ class LayoutEngine {
         width: available,
         top: y,
         namedParts: namedParts,
+        bowedAboveWhereBegun: bowedAboveWhereBegun,
       );
       systems.add(system);
       namedParts.addAll(system.staves.map((staff) => staff.part));
@@ -225,7 +239,12 @@ class LayoutEngine {
       score: score,
       systems: systems,
       headerElements: headerElements,
-      size: Size(width, y - style.systemDistance + style.pageMargin),
+      // Less the room that was left after the last system for one more,
+      // where there is a system at all.
+      size: Size(
+        width,
+        (systems.isEmpty ? y : y - style.systemDistance) + style.pageMargin,
+      ),
       staffSpace: 1,
     );
   }
@@ -518,6 +537,7 @@ class LayoutEngine {
     required double width,
     required double top,
     required Set<Part> namedParts,
+    required Map<Spanner, bool> bowedAboveWhereBegun,
   }) {
     // Lay the measures out at their natural widths, then share out whatever is
     // left over so the system reaches the right margin.
@@ -543,7 +563,10 @@ class LayoutEngine {
     // sliver of white does not.
     final isLast = range.end == plans.length - 1;
     final nearlyFull = natural >= width * _lastSystemFillThreshold;
-    final justify = (!isLast || nearlyFull) && surplus > 0;
+    // And no line is stretched to a margin that is not there: a page
+    // without an end, which is what a view in a scrolling row is given, has
+    // every system at the width it wants.
+    final justify = (!isLast || nearlyFull) && surplus > 0 && surplus.isFinite;
     // Not both ways at once: a line taken as rigid for the little it has to
     // stretch may still have a rounding residue of it, and stretched as well
     // as padded it is given the surplus twice and runs past the margin.
@@ -584,6 +607,15 @@ class LayoutEngine {
           openingBarlineRight: plan.index == range.start
               ? x + leading - plan.headExtent - style.measureLeftPadding
               : null,
+          duration:
+              [
+                for (final part in score.parts)
+                  if (plan.index < part.measures.length)
+                    part.measures[plan.index].writtenDuration,
+              ].fold<Fraction>(
+                Fraction.zero,
+                (longest, written) => written > longest ? written : longest,
+              ),
         ),
       );
       x += measureWidth;
@@ -682,6 +714,7 @@ class LayoutEngine {
           spanners: spannerIndex[staff.partIndex],
           directionSpans: directionSpans[staff.partIndex],
           multiMeasureRests: multiMeasureRests,
+          bowedAboveWhereBegun: bowedAboveWhereBegun,
           // The top staff of the system carries the volta brackets for all of
           // it, the way a conductor's score is written. They are the first
           // part's whichever part that staff belongs to, so that leaving the
@@ -766,6 +799,78 @@ class LayoutEngine {
       }
       gaps = [
         for (var i = 0; i < built.length; i++) math.max(stayed[i], asked[i]),
+      ];
+    }
+
+    // What joins two staves of an instrument is counted by neither: between
+    // them it lies in the room they leave. Past the outer staves of the
+    // instrument it takes its room from the parts and the systems next to
+    // them, as all that is drawn there does.
+    if (joinedParts.isNotEmpty) {
+      // How far the lines of each staff are below those of the first.
+      final below = <double>[];
+      var cursor = 0.0;
+      for (var i = 0; i < built.length; i++) {
+        cursor += gaps[i];
+        below.add(cursor);
+        cursor += built[i].layout.geometry.height;
+      }
+      final beams = _beamsAcrossStaves(
+        score: score,
+        range: range,
+        built: built,
+        below: below,
+      );
+      for (final part in joinedParts) {
+        final first = built.indexWhere((staff) => staff.partIndex == part);
+        final last = built.lastIndexWhere((staff) => staff.partIndex == part);
+        final bottomLine = below[last] + built[last].layout.geometry.height;
+        var highest = below[first];
+        var lowest = bottomLine;
+        for (final element in beams[part]) {
+          highest = math.min(highest, element.bounds.top);
+          lowest = math.max(lowest, element.bounds.bottom);
+        }
+        for (var i = first; i <= last; i++) {
+          for (final element in built[i].builder.drawnToOtherStaves) {
+            if (element is! CurveElement) {
+              highest = math.min(highest, below[i] + element.bounds.top);
+              lowest = math.max(lowest, below[i] + element.bounds.bottom);
+              continue;
+            }
+            // The curve itself and not the box round the points that shape
+            // it, which it stays well inside.
+            for (var step = 0; step <= 16; step++) {
+              final y = below[i] + element.pointAt(step / 16).dy;
+              highest = math.min(highest, y - element.thickness / 2);
+              lowest = math.max(lowest, y + element.thickness / 2);
+            }
+          }
+        }
+        final upper = built[first].layout;
+        built[first].layout = StaffLayout(
+          geometry: upper.geometry,
+          elements: upper.elements,
+          contentTop: math.max(upper.contentTop, below[first] - highest),
+          contentBottom: upper.contentBottom,
+        );
+        final lower = built[last].layout;
+        built[last].layout = StaffLayout(
+          geometry: lower.geometry,
+          elements: lower.elements,
+          contentTop: lower.contentTop,
+          contentBottom: math.max(lower.contentBottom, lowest - bottomLine),
+        );
+      }
+      gaps = [
+        for (var i = 0; i < built.length; i++)
+          if (i == 0 || built[i - 1].partIndex == built[i].partIndex)
+            gaps[i]
+          else
+            math.max(
+              style.partDistance,
+              built[i - 1].layout.contentBottom + built[i].layout.contentTop,
+            ),
       ];
     }
 
@@ -917,7 +1022,20 @@ class LayoutEngine {
           if (chords.length < 2) continue;
           final first = chords.first;
           final last = chords.last;
-          final firstX = stems[first]!.x;
+
+          // A stem the score leaves to the layout was turned by its staff
+          // for the notes of that staff alone. Under a beam to another staff
+          // it goes towards the other hand: down from the upper staff of the
+          // group and up from the others, with the beam between them.
+          final upperStaff = chords
+              .map((chord) => chord.staff)
+              .reduce(math.min);
+          bool isMeantUp(Chord chord) => switch (chord.stem) {
+            StemDirection.up => true,
+            StemDirection.down => false,
+            StemDirection.none ||
+            StemDirection.double => chord.staff != upperStaff,
+          };
 
           final scale = stems[first]!.scale;
           final thickness = style.lines.beamThickness * scale;
@@ -938,17 +1056,26 @@ class LayoutEngine {
           // first stem points to, past every note of the group.
           final lowestOfStemsDown = [
             for (final chord in chords)
-              if (!stems[chord]!.up) bottoms[chord]!,
+              if (!isMeantUp(chord)) bottoms[chord]!,
           ].fold(double.negativeInfinity, math.max);
           final highestOfStemsUp = [
             for (final chord in chords)
-              if (stems[chord]!.up) tops[chord]!,
+              if (isMeantUp(chord)) tops[chord]!,
           ].fold(double.infinity, math.min);
           final between =
               lowestOfStemsDown.isFinite &&
               highestOfStemsUp.isFinite &&
               highestOfStemsUp - lowestOfStemsDown > depth + 1;
-          final above = !between && stems[first]!.up;
+          final above = !between && isMeantUp(first);
+
+          // Where the beam is on one side of all the notes, every stem goes
+          // to that side, whichever way it was meant to: and a stem stands
+          // on the side of its notes that it is drawn from.
+          bool goesUp(Chord chord) => between ? isMeantUp(chord) : above;
+          double stemX(Chord chord) => goesUp(chord) == stems[chord]!.up
+              ? stems[chord]!.x
+              : stems[chord]!.xTurnedRound;
+          final firstX = stemX(first);
 
           // The top of the stack of beams at the first stem, and how it
           // climbs or falls from there.
@@ -959,7 +1086,7 @@ class LayoutEngine {
           } else {
             // As a beam on one staff: it follows the notes, gently, and is
             // moved out until no stem is shorter than a stem may be.
-            final span = stems[last]!.x - firstX;
+            final span = stemX(last) - firstX;
             final outerOf = above ? tops : bottoms;
             slope = span == 0
                 ? 0.0
@@ -973,7 +1100,7 @@ class LayoutEngine {
                 : bottoms[first]! + length;
             for (final chord in chords) {
               final stem = stems[chord]!;
-              final at = outer + slope * (stem.x - firstX);
+              final at = outer + slope * (stemX(chord) - firstX);
               final shortfall =
                   style.minimumStemLength * stem.scale +
                   forInnerBeams -
@@ -1000,18 +1127,16 @@ class LayoutEngine {
             final own = depthOf(chord.rhythm.type.flagCount);
             // A stem goes through the beams of its own note to the far side
             // of the last of them.
-            final isBelowTheBeams = tops[chord]! > stackTopAt(stem.x);
-            final end = isBelowTheBeams
-                ? (countedFromTop
-                      ? stackTopAt(stem.x)
-                      : stackTopAt(stem.x) + depth - own)
+            final x = stemX(chord);
+            final end = goesUp(chord)
+                ? (countedFromTop ? stackTopAt(x) : stackTopAt(x) + depth - own)
                 : (countedFromTop
-                      ? stackTopAt(stem.x) + own
-                      : stackTopAt(stem.x) + depth);
+                      ? stackTopAt(x) + own
+                      : stackTopAt(x) + depth);
             elements.add(
               LineElement(
-                from: Offset(stem.x, stem.up ? bottoms[chord]! : tops[chord]!),
-                to: Offset(stem.x, end),
+                from: Offset(x, goesUp(chord) ? bottoms[chord]! : tops[chord]!),
+                to: Offset(x, end),
                 thickness: style.lines.stemThickness * stem.scale,
                 role: ElementRole.stem,
                 source: chord,
@@ -1031,8 +1156,8 @@ class LayoutEngine {
               if (!ends || from < 0) continue;
               final to = hasLevel ? i : i - 1;
 
-              var leftX = stems[chords[from]]!.x;
-              var rightX = stems[chords[to]]!.x;
+              var leftX = stemX(chords[from]);
+              var rightX = stemX(chords[to]);
               if (to == from) {
                 // A lone short note inside the group has a hook: back
                 // towards the note before when the file says so, and at the
@@ -1523,12 +1648,14 @@ class MeasuredScore {
   MeasuredScore._({
     required this.score,
     required LayoutEngine measuredBy,
+    required List<int> measuresOfEachPart,
     required List<List<MusicalContext>> contextsByPart,
     required List<SpannerIndex> spannerIndex,
     required List<DirectionSpans> directionSpans,
     required MultiMeasureRests multiMeasureRests,
     required List<MeasureSpacing> plans,
   }) : _measuredBy = measuredBy,
+       _measuresOfEachPart = measuresOfEachPart,
        _contextsByPart = contextsByPart,
        _spannerIndex = spannerIndex,
        _directionSpans = directionSpans,
@@ -1539,6 +1666,24 @@ class MeasuredScore {
   final Score score;
 
   final LayoutEngine _measuredBy;
+
+  /// How many measures each part of [score] had when it was measured.
+  final List<int> _measuresOfEachPart;
+
+  /// Whether [score] still has the parts it was measured with, each as many
+  /// measures long.
+  ///
+  /// One that has gained or lost a part or a measure since has no room
+  /// measured for it, and cannot be laid out from this. It does not tell
+  /// whether the notes are still the same: a score is to be measured again
+  /// after any change to it.
+  bool get scoreHasKeptItsMeasures {
+    if (score.parts.length != _measuresOfEachPart.length) return false;
+    for (final (index, part) in score.parts.indexed) {
+      if (part.measures.length != _measuresOfEachPart[index]) return false;
+    }
+    return true;
+  }
 
   /// The clefs, keys and time in force at the start of each measure, for
   /// each part.

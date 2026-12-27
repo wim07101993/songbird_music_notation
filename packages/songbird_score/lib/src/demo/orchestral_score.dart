@@ -418,7 +418,8 @@ void _fillStaff(
     final b = written[i + 1].notes.first;
     if (a.pitch == b.pitch) {
       a
-        ..tie = TieState.start
+        // The middle one of three is held from the one before it as well.
+        ..tie = a.tie == TieState.stop ? TieState.stopStart : TieState.start
         ..tied = true;
       b
         ..tie = TieState.stop

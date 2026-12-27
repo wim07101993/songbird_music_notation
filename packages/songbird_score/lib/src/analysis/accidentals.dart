@@ -49,12 +49,15 @@ class AccidentalResolver {
   /// The accidental to print for [pitch], or `null` for none.
   ///
   /// Pass [tiedFrom] when the note continues a tie, which suppresses the
-  /// symbol even though the alteration is still unusual.
+  /// symbol even though the alteration is still unusual. Such a note says
+  /// nothing to the measure it is held into either: the same pitch struck
+  /// again there has its accidental printed, as if the held one were not
+  /// there.
   ResolvedAccidental? resolve(Pitch pitch, {bool tiedFrom = false}) {
     final position = pitch.diatonicValue;
     final expected = _measureState[position] ?? _key.alterationFor(pitch.step);
-    _measureState[position] = pitch.alter;
     if (tiedFrom) return null;
+    _measureState[position] = pitch.alter;
     if (pitch.alter == expected) return null;
     final type = AccidentalType.forAlteration(pitch.alter);
     if (type == null) return null;

@@ -93,4 +93,125 @@ void main() {
       expect(score.withParts(const []).partGroups, isEmpty);
     });
   });
+
+  group('a copy of a score', () {
+    Chord quarter(int beat, String pitch) => Chord(
+      position: Fraction(beat, 4),
+      rhythm: const RhythmicDuration(NoteType.quarter),
+      notes: [Note(pitch: Pitch.parse(pitch))],
+    );
+
+    late Part part;
+    late Score copy;
+
+    setUp(() {
+      final first = [
+        quarter(0, 'C4'),
+        quarter(1, 'D4'),
+        quarter(2, 'E4'),
+        quarter(3, 'F4'),
+      ];
+      final second = [quarter(0, 'F4'), quarter(1, 'G4')];
+      part = Part(
+        id: 'P1',
+        name: 'Guitar',
+        measures: [
+          Measure(number: '1', events: first),
+          Measure(number: '2', events: second),
+        ],
+        spanners: [
+          Slur(
+            start: first[0],
+            end: first[2],
+            number: 2,
+            orientation: LineOrientation.under,
+            lineStyle: LineStyle.dashed,
+          ),
+          Tie(
+            start: first[3],
+            end: second[0],
+            startNoteIndex: 0,
+            endNoteIndex: 0,
+            placement: Placement.above,
+          ),
+          HammerOn(
+            start: first[1],
+            end: first[2],
+            startNoteIndex: 0,
+            endNoteIndex: 0,
+            text: 'H',
+          ),
+          PullOff(
+            start: second[1],
+            end: second[0],
+            startNoteIndex: 0,
+            endNoteIndex: 0,
+          ),
+          Tuplet(
+            start: first[0],
+            end: first[2],
+            bracket: true,
+            showNumber: false,
+          ),
+        ],
+      );
+      copy = Score(parts: [part]).copy();
+    });
+
+    /// Each line of [part] as its kind and the places of its two ends:
+    /// measure, then event.
+    List<String> linesOf(Part part) {
+      String place(MusicalEvent event) {
+        for (final (index, measure) in part.measures.indexed) {
+          final at = measure.events.indexWhere((e) => identical(e, event));
+          if (at >= 0) return '$index.$at';
+        }
+        return 'nowhere';
+      }
+
+      return [
+        for (final spanner in part.spanners)
+          [
+            spanner.runtimeType,
+            place(spanner.start),
+            'to',
+            place(spanner.end),
+          ].join(' '),
+      ];
+    }
+
+    test('has the lines of the score, between notes of its own', () {
+      // They were left behind, and with them every slur, tie and bracket.
+      expect(linesOf(copy.parts.single), [
+        'Slur 0.0 to 0.2',
+        'Tie 0.3 to 1.0',
+        'HammerOn 0.1 to 0.2',
+        'PullOff 1.1 to 1.0',
+        'Tuplet 0.0 to 0.2',
+      ]);
+      expect(linesOf(copy.parts.single), linesOf(part));
+    });
+
+    test('has them drawn as the score has them', () {
+      final lines = copy.parts.single.spanners;
+      final slur = lines.whereType<Slur>().single;
+      expect(
+        (slur.number, slur.orientation, slur.lineStyle),
+        (
+          2,
+          LineOrientation.under,
+          LineStyle.dashed,
+        ),
+      );
+      expect(lines.whereType<Tie>().single.placement, Placement.above);
+      expect(lines.whereType<HammerOn>().single.text, 'H');
+      final tuplet = lines.whereType<Tuplet>().single;
+      expect((tuplet.bracket, tuplet.showNumber), (true, false));
+    });
+
+    test('keeps its lines when the score loses its own', () {
+      part.spanners.clear();
+      expect(copy.parts.single.spanners, hasLength(5));
+    });
+  });
 }

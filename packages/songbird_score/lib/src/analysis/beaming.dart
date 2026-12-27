@@ -17,25 +17,38 @@ class Beaming {
   const Beaming._();
 
   /// Replaces the beams of one voice on one staff with beams derived from
-  /// [time].
+  /// [time]: of [voice] on [staff], or of every voice, every staff, each on
+  /// its own, where they are not given.
   ///
   /// Notes are beamed together while they stay inside one beat group and are
   /// short enough to carry a beam. Rests break a group, as do notes that reach
-  /// a quarter or longer.
+  /// a quarter or longer. A note the rule leaves on its own loses the beam it
+  /// had; grace notes keep theirs, the rule says nothing of them.
   static void applyTo(
     Measure measure, {
     required TimeSignature time,
     int? voice,
     int? staff,
   }) {
-    final events = measure.eventsInOrder.where((event) {
-      if (voice != null && event.voice != voice) return false;
-      if (staff != null && event.staff != staff) return false;
-      return event is Chord || event is Rest;
-    }).toList();
+    final lines = {
+      for (final event in measure.events)
+        if (event is Chord || event is Rest)
+          if ((voice == null || event.voice == voice) &&
+              (staff == null || event.staff == staff))
+            (event.staff, event.voice),
+    };
+    for (final (staff, voice) in lines) {
+      final events = measure.eventsInOrder.where((event) {
+        if (event.voice != voice || event.staff != staff) return false;
+        return event is Chord || event is Rest;
+      }).toList();
 
-    for (final group in _groupByBeat(events, time)) {
-      _beamGroup(group);
+      for (final event in events) {
+        if (event is Chord && !event.isGrace) event.beams = const [];
+      }
+      for (final group in _groupByBeat(events, time)) {
+        _beamGroup(group);
+      }
     }
   }
 
@@ -132,11 +145,16 @@ class Beaming {
   /// that is an octave below where it sounds. [spans] are the lines of the
   /// measure's part; without them every note is taken to be written where it
   /// sounds.
+  ///
+  /// With [keepStated], a stem that has a direction keeps it, and the notes
+  /// beamed to it take that direction rather than one of their own: a beam
+  /// has its stems on one side.
   static void applyStemDirections(
     Measure measure, {
     required Clef clef,
     int? staff,
     DirectionSpans? spans,
+    bool keepStated = false,
   }) {
     final staffEvents = measure.eventsInOrder.where(
       (event) => staff == null || event.staff == staff,
@@ -157,41 +175,46 @@ class Beaming {
           .toList();
       if (chords.isEmpty) continue;
 
-      if (voices.length > 1) {
-        final direction = voice == voices.first
-            ? StemDirection.up
-            : StemDirection.down;
-        for (final chord in chords) {
-          chord.stem = direction;
-        }
-        continue;
-      }
-
-      for (final group in _beamRuns(chords)) {
-        var extreme = 0;
-        var extremeDistance = -1;
-        for (final chord in group) {
-          final written = clef.copyWith(
-            octaveChange:
-                clef.octaveChange +
-                (spans?.octavesWrittenBelowSounding(chord) ?? 0),
-          );
-          for (final note in chord.notes) {
-            final pitch = note.displayPitch;
-            if (pitch == null) continue;
-            final position = written.staffPositionOf(pitch);
-            final distance = (position - Clef.middleLinePosition).abs();
-            if (distance > extremeDistance) {
-              extremeDistance = distance;
-              extreme = position;
+      for (final run in _beamRuns(chords)) {
+        final StemDirection derived;
+        if (voices.length > 1) {
+          derived = voice == voices.first
+              ? StemDirection.up
+              : StemDirection.down;
+        } else {
+          var extreme = 0;
+          var extremeDistance = -1;
+          for (final chord in run) {
+            final written = clef.copyWith(
+              octaveChange:
+                  clef.octaveChange +
+                  (spans?.octavesWrittenBelowSounding(chord) ?? 0),
+            );
+            for (final note in chord.notes) {
+              final pitch = note.displayPitch;
+              if (pitch == null) continue;
+              final position = written.staffPositionOf(pitch);
+              final distance = (position - Clef.middleLinePosition).abs();
+              if (distance > extremeDistance) {
+                extremeDistance = distance;
+                extreme = position;
+              }
             }
           }
+          derived = extreme > Clef.middleLinePosition
+              ? StemDirection.down
+              : StemDirection.up;
         }
-        final direction = extreme > Clef.middleLinePosition
-            ? StemDirection.down
-            : StemDirection.up;
-        for (final chord in group) {
-          chord.stem = direction;
+
+        final stated = keepStated
+            ? run
+                  .map((chord) => chord.stem)
+                  .where((stem) => stem != StemDirection.none)
+                  .firstOrNull
+            : null;
+        for (final chord in run) {
+          if (keepStated && chord.stem != StemDirection.none) continue;
+          chord.stem = stated ?? derived;
         }
       }
     }

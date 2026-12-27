@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_score/songbird_score.dart';
@@ -585,5 +587,41 @@ void main() {
     expect(heads, hasLength(4));
     expect(sign.origin.dx, closeTo(heads[1].origin.dx, 0.01));
     expect(sign.origin.dx, closeTo(plainSign.origin.dx, 0.01));
+  });
+
+  test('an 8va written after the last note of a measure '
+      'is not over that note', () {
+    // Set back from the first note of the next measure, the sign is written
+    // in this one after its last note. There is no note here for it to
+    // stand over, and it was put over the last one, which it does not move.
+    final built = LayoutEngine(font: font).layout(
+      scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E5')}${noteXml('E5')}${noteXml('E5')}${noteXml('E5')}
+  <direction><direction-type><octave-shift type="down" size="8"/></direction-type>
+    <offset>-1</offset></direction>
+</measure>
+<measure number="2">
+  ${noteXml('E6', type: 'whole', duration: 16)}
+  <direction><direction-type><octave-shift type="stop" size="8"/></direction-type></direction>
+</measure>'''),
+      width: 80,
+    );
+    final system = built.systems.single;
+    final staff = system.staves.single;
+    final sign = staff.elements.whereType<GlyphElement>().singleWhere(
+      (element) => element.role == ElementRole.octaveLine,
+    );
+    final lastOfTheFirst = noteheadsIn(
+      staff,
+      system.measures.first,
+    ).map((head) => head.bounds.right).reduce(math.max);
+    expect(sign.bounds.left, greaterThanOrEqualTo(lastOfTheFirst));
+    expect(
+      sign.bounds.left,
+      lessThanOrEqualTo(
+        noteheadsIn(staff, system.measures.last).single.origin.dx,
+      ),
+    );
   });
 }

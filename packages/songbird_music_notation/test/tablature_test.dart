@@ -4,6 +4,8 @@ import 'package:songbird_music_notation/songbird_music_notation.dart';
 import 'package:songbird_score/songbird_score.dart';
 import 'package:songbird_smufl/songbird_smufl.dart';
 
+import 'support/snippet.dart';
+
 /// A guitar's tablature staff.
 ///
 /// Tablature says which string to stop and where, not which note to play, so
@@ -201,5 +203,131 @@ void main() {
       ),
       isEmpty,
     );
+  });
+
+  test('the number of a triplet is written clear of the strings', () {
+    // Among the string lines a figure is a fret to play. The 3 was set just
+    // past the figures of its own notes, which for notes on the lower
+    // strings is in the middle of the staff.
+    for (final string in const [1, 3, 6]) {
+      String eighthOfTheTriplet(String tuplet) =>
+          '<note><pitch><step>E</step><octave>3</octave></pitch>'
+          '<duration>4</duration><voice>1</voice><type>eighth</type>'
+          '<time-modification><actual-notes>3</actual-notes>'
+          '<normal-notes>2</normal-notes></time-modification>'
+          '<stem>none</stem><notations>$tuplet'
+          '<technical><string>$string</string><fret>2</fret></technical>'
+          '</notations></note>';
+      final staff = LayoutEngine(font: font)
+          .layout(
+            scoreOfMeasures('''
+<measure number="1">
+  <attributes><divisions>12</divisions>
+    <time><beats>1</beats><beat-type>4</beat-type></time>
+    <clef><sign>TAB</sign><line>5</line></clef>
+    <staff-details><staff-lines>6</staff-lines></staff-details></attributes>
+  ${eighthOfTheTriplet('<tuplet type="start" bracket="no"/>')}
+  ${eighthOfTheTriplet('')}
+  ${eighthOfTheTriplet('<tuplet type="stop"/>')}
+</measure>'''),
+            width: 40,
+          )
+          .systems
+          .single
+          .staves
+          .single;
+      final number = staff.elements.whereType<TextElement>().singleWhere(
+        (text) => text.role == ElementRole.tuplet,
+      );
+      expect(
+        number.bounds.bottom <= 0 || number.bounds.top >= staff.geometry.height,
+        isTrue,
+        reason: 'on string $string it is at ${number.bounds}',
+      );
+    }
+  });
+
+  test('a slur over the strings between its notes '
+      'is clear of the figures on them', () {
+    // A slur keeps off the notes it passes, and a figure was not counted as
+    // one: an arpeggio up the strings and down again had its slur through
+    // the figures on the string in the middle.
+    final guitar = Part(id: 'P1', name: 'Guitar');
+    final measure = Measure(number: '1');
+    measure.attributes
+      ..time = TimeSignature.simple(4, 4)
+      ..clefs[1] = const Clef(sign: ClefSign.tab, line: 5)
+      ..staffDetails[allStaves] = const StaffDetails(staffLines: 6);
+    for (final (i, string) in const [5, 3, 2, 1, 2, 3, 4, 5].indexed) {
+      measure.add(
+        Chord(
+          position: Fraction(i, 8),
+          rhythm: const RhythmicDuration(NoteType.eighth),
+          notes: [Note(pitch: Pitch.parse('E4'), string: string, fret: 0)],
+        ),
+      );
+    }
+    guitar.measures.add(measure);
+    guitar.spanners.add(
+      Slur(start: measure.events.first, end: measure.events.last),
+    );
+    final staff = LayoutEngine(
+      font: font,
+    ).layout(Score(parts: [guitar]), width: 80).systems.single.staves.single;
+    final slur = staff.elements.whereType<CurveElement>().single;
+    final figures = staff.elements.where(
+      (element) => element.role == ElementRole.tabNumber,
+    );
+    expect(figures, hasLength(8));
+    for (var i = 0; i <= 80; i++) {
+      final point = slur.pointAt(i / 80);
+      for (final figure in figures) {
+        expect(
+          figure.bounds.contains(point),
+          isFalse,
+          reason: 'the slur runs through the figure at ${figure.bounds}',
+        );
+      }
+    }
+  });
+
+  test('a dotted chord is given the same room whatever notes it has', () {
+    // Two notes a second apart are written on either side of their stem,
+    // and the dots go past the one set aside: room that was kept on a
+    // tablature too, where the figures stand over each other on their
+    // strings and nothing is set aside.
+    double widthOfMeasureWith(String upperPitch) {
+      final guitar = Part(id: 'P1', name: 'Guitar');
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(3, 4)
+        ..clefs[1] = const Clef(sign: ClefSign.tab, line: 5)
+        ..staffDetails[allStaves] = const StaffDetails(staffLines: 6);
+      for (var beat = 0; beat < 2; beat++) {
+        measure.add(
+          Chord(
+            position: Fraction(beat * 3, 8),
+            rhythm: const RhythmicDuration(NoteType.quarter, dots: 1),
+            notes: [
+              Note(pitch: Pitch.parse('E4'), string: 2, fret: 5),
+              Note(pitch: Pitch.parse(upperPitch), string: 1, fret: 1),
+            ],
+          ),
+        );
+      }
+      guitar.measures.add(measure);
+      final slot =
+          LayoutEngine(
+                font: font,
+              )
+              .layout(Score(parts: [guitar]), width: 200)
+              .systems
+              .single
+              .measures
+              .single;
+      return slot.right - slot.left;
+    }
+
+    expect(widthOfMeasureWith('F4'), closeTo(widthOfMeasureWith('G4'), 0.01));
   });
 }

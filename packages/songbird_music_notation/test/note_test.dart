@@ -861,6 +861,134 @@ ${noteXml('G4', type: 'half', duration: 8)}
     expect(flags.map((flag) => flag.owner), [heads[2].owner]);
   });
 
+  test('notes written without stems have no beam either', () {
+    // A file may give the beams of notes it writes without stems. The beam
+    // was drawn all the same, a stem's length from the heads, with nothing
+    // between it and them.
+    final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('C5', type: 'eighth', duration: 2, stem: 'none', beams: '<beam number="1">begin</beam>')}
+  ${noteXml('D5', type: 'eighth', duration: 2, stem: 'none', beams: '<beam number="1">end</beam>')}
+  ${noteXml('C5')}
+  ${noteXml('C5', type: 'half', duration: 8)}
+</measure>
+''');
+    expect(glyphsOf(staff, ElementRole.notehead), hasLength(4));
+    expect(staff.elements.whereType<BeamElement>(), isEmpty);
+    expect(glyphsOf(staff, ElementRole.flag), isEmpty);
+    expect(
+      staff.elements.where((element) => element.role == ElementRole.stem),
+      hasLength(2),
+    );
+  });
+
+  test('a beam is drawn past a note of its group that has no place', () {
+    // A note with neither a pitch nor a line to stand on is not drawn. The
+    // ends of each beam were counted along the group as it was written and
+    // looked up among the notes that were drawn, and the layout failed.
+    final measure = Measure(number: '1');
+    measure.attributes
+      ..time = TimeSignature.simple(2, 4)
+      ..clefs[1] = Clef.treble;
+    for (final (i, state) in const [
+      BeamState.begin,
+      BeamState.continueBeam,
+      BeamState.end,
+    ].indexed) {
+      measure.add(
+        Chord(
+          position: Fraction(i, 8),
+          rhythm: const RhythmicDuration(NoteType.eighth),
+          notes: [if (i == 1) Note() else Note(pitch: Pitch.parse('C5'))],
+          beams: [Beam(level: 1, state: state)],
+        ),
+      );
+    }
+    final staff = LayoutEngine(font: font)
+        .layout(
+          Score(
+            parts: [Part(id: 'P1', name: 'Drums')..measures.add(measure)],
+          ),
+          width: 60,
+        )
+        .systems
+        .single
+        .staves
+        .single;
+    final stems =
+        staff.elements
+            .whereType<LineElement>()
+            .where((element) => element.role == ElementRole.stem)
+            .toList()
+          ..sort((a, b) => a.from.dx.compareTo(b.from.dx));
+    expect(stems, hasLength(2));
+    final beam = staff.elements.whereType<BeamElement>().single;
+    expect(beam.left.dx, closeTo(stems.first.from.dx, 0.01));
+    expect(beam.right.dx, closeTo(stems.last.from.dx, 0.01));
+  });
+
+  test('a grace note stands where it would '
+      'without the hidden one written after it', () {
+    // A hidden note that takes no room is given none when the measure is
+    // spaced, and was still counted when the run of grace notes was set
+    // back from its note: the one that is printed moved left by it, onto
+    // the note before.
+    double xOfGraceNote({required bool withHiddenOne}) {
+      final measure = Measure(number: '1');
+      measure.attributes
+        ..time = TimeSignature.simple(2, 4)
+        ..clefs[1] = Clef.treble;
+      Chord graceNote(String pitch, {bool hidden = false}) => Chord(
+        position: Fraction(1, 4),
+        rhythm: const RhythmicDuration(NoteType.eighth),
+        grace: const GraceInfo(),
+        notes: [
+          Note(
+            pitch: Pitch.parse(pitch),
+            printObject: !hidden,
+            printSpacing: !hidden,
+          ),
+        ],
+      );
+      measure
+        ..add(
+          Chord(
+            position: Fraction.zero,
+            rhythm: const RhythmicDuration(NoteType.quarter),
+            notes: [Note(pitch: Pitch.parse('C5'))],
+          ),
+        )
+        ..add(graceNote('D5'));
+      if (withHiddenOne) measure.add(graceNote('E5', hidden: true));
+      measure.add(
+        Chord(
+          position: Fraction(1, 4),
+          rhythm: const RhythmicDuration(NoteType.quarter),
+          notes: [Note(pitch: Pitch.parse('F5'))],
+        ),
+      );
+      final staff = LayoutEngine(font: font)
+          .layout(
+            Score(
+              parts: [Part(id: 'P1', name: 'Flute')..measures.add(measure)],
+            ),
+            width: 60,
+          )
+          .systems
+          .single
+          .staves
+          .single;
+      final heads = glyphsOf(staff, ElementRole.notehead);
+      expect(heads, hasLength(3));
+      return heads[1].origin.dx;
+    }
+
+    expect(
+      xOfGraceNote(withHiddenOne: true),
+      closeTo(xOfGraceNote(withHiddenOne: false), 0.01),
+    );
+  });
+
   test('a flag is given the same room on six lines as on five', () {
     // The last note of the measure is on the middle of the staff and has its
     // stem up. On six lines the middle is a space higher; room was kept for
@@ -1146,13 +1274,72 @@ ${noteXml('G4', type: 'half', duration: 8)}
         ['h.o.'],
       );
     });
+
+    /// Whether [curve] runs through the box of [written].
+    bool crosses(CurveElement curve, TextElement written) {
+      for (var i = 0; i <= 80; i++) {
+        if (written.bounds.contains(curve.pointAt(i / 80))) return true;
+      }
+      return false;
+    }
+
+    test('written under a slur has that slur for its curve', () {
+      // Guitar music is written so: the slur, and the name of what the left
+      // hand does. Both were drawn, two curves from the one note to the
+      // other, and the slur went through the letter.
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E5', notations: '<slur type="start" number="1"/><technical><hammer-on type="start" number="1">H</hammer-on></technical>')}
+  ${noteXml('G5', notations: '<slur type="stop" number="1"/><technical><hammer-on type="stop" number="1"/></technical>')}
+  ${noteXml('E5', type: 'half', duration: 8)}
+</measure>
+''');
+      final curve = staff.elements.whereType<CurveElement>().single;
+      expect(curve.role, ElementRole.slur);
+      final written = staff.elements.whereType<TextElement>().singleWhere(
+        (text) => text.role == ElementRole.technique,
+      );
+      expect(written.text, 'H');
+      expect(crosses(curve, written), isFalse);
+      // On the far side of the slur from the notes, which it is bowed over.
+      expect(written.bounds.bottom, lessThan(curve.pointAt(0.5).dy));
+    });
+
+    test('share the slur that is written over more notes than their two', () {
+      // Two pull-offs in a row under one slur, as a tablature tutorial
+      // writes them: three curves were drawn over three notes.
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('G5', notations: '<slur type="start" number="1"/><technical><pull-off type="start" number="1">P</pull-off></technical>')}
+  ${noteXml('F5', notations: '<technical><pull-off type="stop" number="1"/><pull-off type="start" number="1">P</pull-off></technical>')}
+  ${noteXml('E5', notations: '<slur type="stop" number="1"/><technical><pull-off type="stop" number="1"/></technical>')}
+  ${noteXml('E5')}
+</measure>
+''');
+      final curve = staff.elements.whereType<CurveElement>().single;
+      expect(curve.role, ElementRole.slur);
+      final written = staff.elements
+          .whereType<TextElement>()
+          .where((text) => text.role == ElementRole.technique)
+          .toList();
+      expect(written.map((text) => text.text), ['P', 'P']);
+      for (final letter in written) {
+        expect(crosses(curve, letter), isFalse);
+      }
+    });
   });
 
   group('a tremolo', () {
-    StaffLayout staffWith({required String type, required int strokes}) =>
-        staffOf('''
+    /// A staff whose first note is [pitch] with a tremolo of [strokes], and
+    /// [more] among its notations.
+    StaffLayout staffWith({
+      required String type,
+      required int strokes,
+      String pitch = 'E5',
+      String more = '',
+    }) => staffOf('''
 <measure number="1">${attributesXml()}
-  ${noteXml('E5', type: type, duration: type == 'whole' ? 16 : 4, notations: '<ornaments><tremolo type="single">$strokes</tremolo></ornaments>')}
+  ${noteXml(pitch, type: type, duration: type == 'whole' ? 16 : 4, notations: '<ornaments><tremolo type="single">$strokes</tremolo></ornaments>$more')}
   ${type == 'whole' ? '' : noteXml('E5', type: 'half', duration: 8, dots: 1)}
 </measure>
 ''');
@@ -1184,13 +1371,92 @@ ${noteXml('G4', type: 'half', duration: 8)}
       }
     });
 
-    test('is drawn over a note that has no stem', () {
-      final staff = staffWith(type: 'whole', strokes: 3);
-      final drawn = glyphsOf(staff, ElementRole.ornament).single;
-      final head = glyphsOf(staff, ElementRole.notehead).single;
-      expect(drawn.glyph, SmuflGlyphs.tremolo3);
-      expect(drawn.bounds.center.dx, closeTo(head.bounds.center.dx, 0.1));
-      expect(drawn.bounds.bottom, lessThan(head.bounds.top));
+    test('is drawn where the stem of a note without one would be', () {
+      // Over a low note and under a high one. It was over the note whichever
+      // way a stem would go, which is where the marks of a high note are.
+      final low = staffWith(type: 'whole', strokes: 3, pitch: 'E4');
+      final lowHead = glyphsOf(low, ElementRole.notehead).single;
+      final overIt = glyphsOf(low, ElementRole.ornament).single;
+      expect(overIt.glyph, SmuflGlyphs.tremolo3);
+      expect(overIt.bounds.center.dx, closeTo(lowHead.bounds.center.dx, 0.1));
+      expect(overIt.bounds.bottom, lessThan(lowHead.bounds.top));
+
+      final high = staffWith(type: 'whole', strokes: 3);
+      final highHead = glyphsOf(high, ElementRole.notehead).single;
+      final underIt = glyphsOf(high, ElementRole.ornament).single;
+      expect(underIt.bounds.center.dx, closeTo(highHead.bounds.center.dx, 0.1));
+      expect(underIt.bounds.top, greaterThan(highHead.bounds.bottom));
+    });
+
+    test('of a note without a stem is clear of the accent of that note', () {
+      // The accent is written on the side a stem would leave free, and the
+      // strokes were on that side too, through it.
+      for (final pitch in const ['E4', 'C5', 'A5']) {
+        final staff = staffWith(
+          type: 'whole',
+          strokes: 3,
+          pitch: pitch,
+          more: '<articulations><accent/></articulations>',
+        );
+        final strokes = glyphsOf(staff, ElementRole.ornament).single;
+        final accent = glyphsOf(staff, ElementRole.articulation).single;
+        expect(
+          strokes.bounds.overlaps(accent.bounds),
+          isFalse,
+          reason: 'on $pitch',
+        );
+      }
+    });
+
+    test('of the lower of two voices is drawn under its note', () {
+      // Over it is where the upper voice has its notes.
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('G5', type: 'whole', duration: 16)}
+  <backup><duration>16</duration></backup>
+  ${noteXml('C5', type: 'whole', duration: 16, voice: 2, notations: '<ornaments><tremolo type="single">3</tremolo></ornaments>')}
+</measure>
+''');
+      final strokes = glyphsOf(staff, ElementRole.ornament).single;
+      for (final head in glyphsOf(staff, ElementRole.notehead)) {
+        expect(strokes.bounds.overlaps(head.bounds), isFalse);
+      }
+      final lower = glyphsOf(
+        staff,
+        ElementRole.notehead,
+      ).reduce((a, b) => a.bounds.top > b.bounds.top ? a : b);
+      expect(strokes.bounds.top, greaterThan(lower.bounds.bottom));
+    });
+
+    test('that is not measured is a buzz roll', () {
+      // A roll of no counted strokes, which a file writes as a tremolo of
+      // none. It was drawn as one stroke: eighths, to the player.
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E5', notations: '<ornaments><tremolo type="unmeasured">0</tremolo></ornaments>')}
+  ${noteXml('E5', type: 'half', duration: 8, dots: 1)}
+</measure>
+''');
+      expect(
+        glyphsOf(staff, ElementRole.ornament).single.glyph,
+        SmuflGlyphs.buzzRoll,
+      );
+    });
+
+    test('of three strokes stays off the head of a note with a flag', () {
+      // A flag has the far end of the stem, and the strokes were moved
+      // towards the note for it by a share of the stem, which for three of
+      // them was onto the notehead.
+      final staff = staffOf('''
+<measure number="1">${attributesXml()}
+  ${noteXml('E5', type: 'eighth', duration: 2, notations: '<ornaments><tremolo type="single">3</tremolo></ornaments>')}
+  ${noteXml('E5', type: 'eighth', duration: 2)}
+  ${noteXml('E5', type: 'half', duration: 8, dots: 1)}
+</measure>
+''');
+      final strokes = glyphsOf(staff, ElementRole.ornament).single;
+      final head = glyphsOf(staff, ElementRole.notehead).first;
+      expect(strokes.bounds.overlaps(head.bounds), isFalse);
     });
   });
 }

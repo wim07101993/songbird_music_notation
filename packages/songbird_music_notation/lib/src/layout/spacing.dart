@@ -575,8 +575,10 @@ class SpacingEngine {
         // A second drawn across the stem puts a notehead a whole head left of
         // where the chord stands, and the accidentals go left of that again.
         var reach = shape.reachesLeft ? headWidth : 0.0;
-        // To the right of the stem it is the dots that go past it.
-        if (shape.reachesRight) {
+        // To the right of the stem it is the dots that go past it. Not on a
+        // tablature, where the figures of a chord stand over each other on
+        // their strings and none is set aside.
+        if (shape.reachesRight && staffClef.sign != ClefSign.tab) {
           right = math.max(right, headWidth * 2 + dotsWidth);
         }
 
@@ -603,6 +605,18 @@ class SpacingEngine {
           lineCount: context.detailsFor(chord.staff).staffLines,
         );
         if (aside) left += headWidth;
+        // Its dots go past the notes of the voice it stepped aside for, and
+        // so past the one of them that is across the stem of that voice.
+        if (aside &&
+            dotsWidth > 0 &&
+            ChordShape.otherVoiceReachesRightIn(
+              chord,
+              measure,
+              clef,
+              lineCount: context.detailsFor(chord.staff).staffLines,
+            )) {
+          right = math.max(right, headWidth * 2 + dotsWidth);
+        }
 
         // A chord to be spread carries a wavy line down its left side.
         final spread = chord.arpeggiate || chord.nonArpeggiate

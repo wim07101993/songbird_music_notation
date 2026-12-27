@@ -438,4 +438,61 @@ void main() {
       );
     }
   });
+
+  test('a slur or a tie that is broken over two systems '
+      'is bowed one way on both', () {
+    // Left to itself each half is bowed away from the stem of the note it
+    // has on its own system. A slur from a note with its stem up to one
+    // with its stem down was drawn under the staff on the first system and
+    // over it on the second, which reads as two slurs.
+    List<bool> bowedAbove(String from, String to, String curve) => [
+      for (final system
+          in LayoutEngine(font: font)
+              .layout(
+                scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml(from, type: 'half', duration: 8)}
+  ${noteXml(from, type: 'half', duration: 8, notations: '<$curve type="start"/>')}
+</measure>
+<measure number="2"><print new-system="yes"/>
+  ${noteXml(to, type: 'half', duration: 8, notations: '<$curve type="stop"/>')}
+  ${noteXml(to, type: 'half', duration: 8)}
+</measure>
+'''),
+                width: 80,
+              )
+              .systems)
+        for (final half
+            in system.staves.single.elements.whereType<CurveElement>())
+          half.control1.dy < half.start.dy,
+    ];
+
+    expect(bowedAbove('E4', 'C6', 'slur'), [false, false]);
+    expect(bowedAbove('C6', 'E4', 'slur'), [true, true]);
+    // The second voice of the next measure turns the stem of the note the
+    // tie is held into.
+    final tied = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1">${attributesXml()}
+  ${noteXml('B4', type: 'half', duration: 8, stem: 'down')}
+  ${noteXml('B4', type: 'half', duration: 8, stem: 'down', ties: '<tie type="start"/>', notations: '<tied type="start"/>')}
+</measure>
+<measure number="2"><print new-system="yes"/>
+  ${noteXml('B4', type: 'whole', duration: 16, stem: 'up', ties: '<tie type="stop"/>', notations: '<tied type="stop"/>')}
+</measure>
+'''),
+          width: 80,
+        )
+        .systems;
+    expect(
+      [
+        for (final system in tied)
+          for (final half
+              in system.staves.single.elements.whereType<CurveElement>())
+            half.control1.dy < half.start.dy,
+      ],
+      [true, true],
+    );
+  });
 }

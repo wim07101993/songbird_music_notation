@@ -67,6 +67,7 @@ class MeasureSlot {
     required this.musicRight,
     required this.columnPositions,
     this.openingBarlineRight,
+    this.duration,
   });
 
   /// Index of this measure within each part.
@@ -92,19 +93,43 @@ class MeasureSlot {
   /// x of each rhythmic position in the measure, shared by every part.
   final Map<Fraction, double> columnPositions;
 
+  /// How long the measure lasts: the moment its music ends, at [musicRight].
+  /// Null when the slot was not told.
+  final Fraction? duration;
+
   double get right => left + width;
 
-  /// x of [position] within the measure, falling back to proportional
-  /// placement for a position no part actually used.
+  /// x of [position] within the measure.
+  ///
+  /// A position no part has anything written at lies between the two that
+  /// are written at on either side of it, as far along as it is in time: the
+  /// middle of a long note is half way to the next one. After the last of
+  /// them it lies as far along towards [musicRight], which is where the
+  /// measure ends; or with that last one, when the slot was not told how
+  /// long the measure is.
   double xFor(Fraction position) {
     final exact = columnPositions[position];
     if (exact != null) return exact;
     if (columnPositions.isEmpty) return musicLeft;
-    Fraction? bestKey;
+    Fraction? before;
+    Fraction? after;
     for (final key in columnPositions.keys) {
-      if (key <= position && (bestKey == null || key > bestKey)) bestKey = key;
+      if (key <= position) {
+        if (before == null || key > before) before = key;
+      } else if (after == null || key < after) {
+        after = key;
+      }
     }
-    return bestKey == null ? musicLeft : columnPositions[bestKey]!;
+    if (before == null) return musicLeft;
+    final from = columnPositions[before]!;
+    final end = after ?? duration;
+    if (end == null || end <= before) return from;
+    final to = after == null ? musicRight : columnPositions[after]!;
+    if (position >= end) return to;
+    return from +
+        (to - from) *
+            (position - before).toDouble() /
+            (end - before).toDouble();
   }
 }
 
@@ -155,9 +180,12 @@ class SystemLayout {
     return null;
   }
 
-  /// The measure slot containing page x, or `null` outside the system.
+  /// The measure slot containing page x: the last one printed for an x past
+  /// the end of the line, and `null` for one left of the first measure,
+  /// where the name of the part is written and no measure is meant.
   MeasureSlot? measureAtX(double x) {
     final local = x - left;
+    if (measures.isEmpty || local < measures.first.left) return null;
     for (final measure in measures) {
       if (local >= measure.left && local < measure.right) return measure;
     }
@@ -167,7 +195,7 @@ class SystemLayout {
     for (final measure in measures.reversed) {
       if (measure.width > 0) return measure;
     }
-    return measures.isEmpty ? null : measures.last;
+    return measures.last;
   }
 }
 

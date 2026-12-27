@@ -73,7 +73,15 @@ class ScorePainter extends CustomPainter {
     }
 
     for (final system in layout.systems) {
-      if (!system.bounds.inflate(4).overlaps(clip)) continue;
+      // By what is drawn of it and not by its staff lines: the marks over
+      // the first staff reach further above its top line than any margin
+      // that could be allowed for them, and are what is in view when the
+      // staff itself is still scrolled out below.
+      final inkTop =
+          system.top -
+          (system.staves.isEmpty ? 0 : system.staves.first.contentTop);
+      final inkBottom = system.top + system.height;
+      if (inkBottom + 1 < clip.top || inkTop - 1 > clip.bottom) continue;
       final systemOrigin = Offset(system.left, system.top);
       for (final element in system.elements) {
         _paintElement(canvas, element, systemOrigin, clip);

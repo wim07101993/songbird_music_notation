@@ -32,7 +32,13 @@ class ScoreController extends ChangeNotifier {
        _zoom = zoom.clamp(minZoom, maxZoom),
        _font = font ?? SmuflFont.bravuraFallback {
     _editorSubscription = _editor.changes.listen((_) {
-      invalidateLayout();
+      // An edit made through the controller had its layout thrown away when
+      // it was made, and one asked for since is of the score as it is.
+      if (_ownEditsToBeAnnounced > 0) {
+        _ownEditsToBeAnnounced--;
+      } else {
+        invalidateLayout();
+      }
       notifyListeners();
     });
     // The controller loads the font itself rather than being handed one during
@@ -62,6 +68,10 @@ class ScoreController extends ChangeNotifier {
 
   final ScoreEditor _editor;
   late final StreamSubscription<ScoreChange> _editorSubscription;
+
+  /// How many of the edits made through the controller the editor has still
+  /// to announce: it says that the score has changed a moment after it has.
+  int _ownEditsToBeAnnounced = 0;
 
   EngravingStyle _style;
   double _baseStaffSpace;
@@ -122,7 +132,10 @@ class ScoreController extends ChangeNotifier {
   /// The score being shown.
   Score get score => _editor.score;
 
-  /// The edit history. Prefer [execute], [undo] and [redo] over reaching in.
+  /// The edit history. Prefer [execute], [undo] and [redo] over reaching in:
+  /// an edit made through the editor reaches the controller when the editor
+  /// announces it, which is a moment after it is made. Call
+  /// [invalidateLayout] to have a layout of it before then.
   ScoreEditor get editor => _editor;
 
   EngravingStyle get style => _style;
@@ -400,20 +413,32 @@ class ScoreController extends ChangeNotifier {
 
   /// Applies [command] and records it for undo.
   void execute(EditCommand command, {bool merge = false}) {
-    _editor.execute(command, merge: merge);
-    // At once, and not only when the editor's announcement arrives: a layout
-    // asked for before then is of the score as it is now.
-    invalidateLayout();
+    try {
+      _editor.execute(command, merge: merge);
+      _ownEditsToBeAnnounced++;
+    } finally {
+      // At once, and not only when the editor's announcement arrives: a
+      // layout asked for before then is of the score as it is now. And
+      // whether the command went through or not: one that fails half way
+      // has changed the score as far as it came, and is never announced.
+      invalidateLayout();
+    }
   }
 
   void undo() {
-    _editor.undo();
-    invalidateLayout();
+    try {
+      if (_editor.undo()) _ownEditsToBeAnnounced++;
+    } finally {
+      invalidateLayout();
+    }
   }
 
   void redo() {
-    _editor.redo();
-    invalidateLayout();
+    try {
+      if (_editor.redo()) _ownEditsToBeAnnounced++;
+    } finally {
+      invalidateLayout();
+    }
   }
 
   /// Replaces the score, discarding the history and the selection.
@@ -425,15 +450,19 @@ class ScoreController extends ChangeNotifier {
     // before.
     _hiddenPartIds.clear();
     _editor.replaceScore(score);
+    _ownEditsToBeAnnounced++;
     invalidateLayout();
   }
 
   // ----------------------------------------------------------------- layout
 
-  /// Throws away the cached layout, so the next frame recomputes it.
+  /// Throws away the cached layout and what was measured of the score, so
+  /// the next frame engraves it anew.
   ///
-  /// Called for you when the score, style or zoom changes; call it yourself
-  /// only after editing the score behind the controller's back.
+  /// Called for you when the score or the style changes; call it yourself
+  /// only after editing the score behind the controller's back. A zoom or a
+  /// new width does not call it: the score is as it was, and only broken
+  /// into lines again.
   void invalidateLayout() {
     _layout = null;
     _layoutWidth = null;
@@ -519,7 +548,13 @@ class ScoreController extends ChangeNotifier {
         ? score
         : score.withParts(visibleParts);
     final watch = Stopwatch()..start();
-    final measured = _measured ??= engine.measure(drawn);
+    // A score that was given a part or a measure behind the controller's
+    // back has no room measured for it, and is measured again: not every
+    // caller holds the controller to say so with.
+    final kept = _measured;
+    final measured = _measured = kept != null && kept.scoreHasKeptItsMeasures
+        ? kept
+        : engine.measure(drawn);
     final layout = engine.layoutMeasured(measured, width: width);
     watch.stop();
     _lastLayoutDuration = watch.elapsed;

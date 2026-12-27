@@ -270,7 +270,19 @@ List<String> _factsOf(model.Score score) {
       for (final MapEntry(key: name, :value) in metadata.miscellaneous.entries)
         'miscellaneous $name: $value',
     ])
-    ..addAll([for (final credit in score.credits) 'credit $credit']);
+    ..addAll([
+      for (final credit in score.credits)
+        'credit on page ${credit.page} as ${credit.types}: ${[
+          for (final words in credit.words) [
+              '"${words.text}"',
+              'at ${words.defaultX}, ${words.defaultY}',
+              'justified ${words.justify}',
+              'aligned ${words.halign} ${words.valign}',
+              'in ${words.fontFamily} ${words.fontSize}',
+              '${words.fontWeight} ${words.fontStyle}',
+            ].join(' '),
+        ]}',
+    ]);
 
   final defaults = score.defaults;
   final page = defaults.pageLayout;
@@ -293,7 +305,10 @@ List<String> _factsOf(model.Score score) {
       'system margins ${system.leftMargin} ${system.rightMargin}, distance '
       '${system.systemDistance}, from the top ${system.topSystemDistance}',
     )
-    ..add('staff distance ${defaults.staffDistance}')
+    ..add(
+      'staff distance ${defaults.staffDistance} '
+      '${defaults.staffDistanceByStaff}',
+    )
     ..add(
       'fonts ${defaults.musicFont} / ${defaults.wordFont} / '
       '${defaults.lyricFont}',
@@ -332,6 +347,7 @@ List<String> _factsOf(model.Score score) {
     final names = <model.MusicalEvent, String>{};
     for (final (index, measure) in part.measures.indexed) {
       final at = '${part.id} m${index + 1}';
+      names.addAll(_namesOfChordsAndRests(measure, at));
       facts.addAll(_factsOfMeasure(measure, at, names));
     }
     for (final spanner in part.spanners) {
@@ -369,8 +385,42 @@ List<String> _factsOf(model.Score score) {
   return facts;
 }
 
-/// The facts of one measure, [at] being how the lines say where they are.
-/// Each event is added to [names] under the name spanners know it by.
+/// What the facts call each chord and rest of [measure], [at] being how the
+/// lines say where they are: the name its own lines begin with, and the one
+/// a slur or a tie names its ends by.
+Map<model.MusicalEvent, String> _namesOfChordsAndRests(
+  model.Measure measure,
+  String at,
+) {
+  final names = <model.MusicalEvent, String>{};
+  // Grace notes before one note all stand at its position, and what tells
+  // them apart is the order they come in.
+  final graceCount = <String, int>{};
+  for (final event in measure.events) {
+    final place = '$at at ${event.position} staff ${event.staff}';
+    switch (event) {
+      case final model.Chord chord:
+        var name = '$place voice ${chord.voice}';
+        if (chord.isGrace) {
+          final count = graceCount.update(
+            name,
+            (count) => count + 1,
+            ifAbsent: () => 1,
+          );
+          name = '$name grace $count';
+        }
+        names[chord] =
+            '$name ${chord.sortedNotes.map((n) => n.displayPitch).join('+')}';
+      case final model.Rest rest:
+        names[rest] = '$place voice ${rest.voice} rest';
+      default:
+    }
+  }
+  return names;
+}
+
+/// The facts of one measure, [at] being how the lines say where they are and
+/// [names] what its chords and rests are called.
 List<String> _factsOfMeasure(
   model.Measure measure,
   String at,
@@ -474,27 +524,13 @@ List<String> _factsOfMeasure(
     }
   }
 
-  // Grace notes before one note all stand at its position, and what tells
-  // them apart is the order they come in.
-  final graceCount = <String, int>{};
   for (final event in measure.events) {
     final place = '$at at ${event.position} staff ${event.staff}';
     switch (event) {
       case final model.Chord chord:
-        var name = '$place voice ${chord.voice}';
+        final name = names[chord]!;
         final grace = chord.grace;
-        if (grace != null) {
-          final count = graceCount.update(
-            name,
-            (count) => count + 1,
-            ifAbsent: () => 1,
-          );
-          name = '$name grace $count';
-        }
         final notes = [for (final note in chord.sortedNotes) _note(note)];
-        name =
-            '$name ${chord.sortedNotes.map((n) => n.displayPitch).join('+')}';
-        names[chord] = name;
         facts
           ..add(
             '$name: ${chord.rhythm} stem ${chord.stem.name} drawn '
@@ -532,8 +568,7 @@ List<String> _factsOfMeasure(
           );
         }
       case final model.Rest rest:
-        final name = '$place voice ${rest.voice} rest';
-        names[rest] = name;
+        final name = names[rest]!;
         facts.add(
           // The rest of a measure is drawn as a whole rest whatever value
           // it is given, and is written without one.

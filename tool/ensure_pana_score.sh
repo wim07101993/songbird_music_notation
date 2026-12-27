@@ -71,6 +71,15 @@ pana --no-warning --json "$work/$name" >"$report"
 
 granted="$(jq -r '.scores.grantedPoints' "$report")"
 max="$(jq -r '.scores.maxPoints' "$report")"
+
+# A report that holds no score is not a pass. jq prints "null" for a score
+# that is not there and nothing for a report that is empty, and the comparison
+# below takes neither for a number below the minimum.
+if ! [[ "$granted" =~ ^[0-9]+$ && "$max" =~ ^[0-9]+$ ]]; then
+  echo "::error::pana reported no score for $package"
+  exit 1
+fi
+
 minimum="${2:-$max}"
 
 # Every section that left points on the table, with the explanation pana gave.

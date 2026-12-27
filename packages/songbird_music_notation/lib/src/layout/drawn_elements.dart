@@ -64,13 +64,15 @@ class DrawnElements extends Iterable<LayoutElement> {
     return reach.isFinite ? reach : (above ? 0 : staffHeight);
   }
 
-  /// The y of the highest and of the lowest ink drawn, the staff lines not
-  /// counted: the top and the bottom line of the staff where nothing is.
-  ({double top, double bottom}) get extent {
+  /// The y of the highest and of the lowest ink drawn, the staff lines and
+  /// [leftOut] not counted: the top and the bottom line of the staff where
+  /// nothing is.
+  ({double top, double bottom}) extentWithout(Set<LayoutElement> leftOut) {
     var top = double.infinity;
     var bottom = double.negativeInfinity;
     for (final element in _elements) {
       if (element.role == ElementRole.staffLine) continue;
+      if (leftOut.contains(element)) continue;
       final bounds = element.bounds;
       if (bounds.top < top) top = bounds.top;
       if (bounds.bottom > bottom) bottom = bounds.bottom;

@@ -364,6 +364,84 @@ void main() {
         ],
       );
     });
+
+    test('that meet on a note of the right hand are still two '
+        'where the first comes up from the left', () {
+      // The right hand is written first, so the slur from the left hand is
+      // ended before the file has begun it, on the note the next one begins
+      // on. Both are number 1. The beginning took the end that stood beside
+      // it: a slur from the note to itself, and one from the left hand to
+      // the end of the other.
+      const start = '<slur type="start" number="1"/>';
+      const stop = '<slur type="stop" number="1"/>';
+      const grandStaff = '''
+<staves>2</staves>
+<clef number="1"><sign>G</sign><line>2</line></clef>
+<clef number="2"><sign>F</sign><line>4</line></clef>''';
+      const toTheStart = '<backup><duration>48</duration></backup>';
+      final before = read(
+        '<measure number="1">${attributes(more: grandStaff)}'
+        '${note('G', 5, 24, 'half', staff: 1)}'
+        '${note('A', 5, 24, 'half', staff: 1, notations: '$stop$start')}'
+        '$toTheStart'
+        '${note('C', 3, 24, 'half', voice: 2, staff: 2, notations: start)}'
+        '${note('D', 3, 24, 'half', voice: 2, staff: 2)}</measure>'
+        '<measure number="2">'
+        '${note('B', 5, 48, 'whole', staff: 1, notations: stop)}$toTheStart'
+        '${note('E', 3, 48, 'whole', voice: 2, staff: 2)}</measure>',
+      );
+      expect(before.warnings, isEmpty);
+      const expected = ['A5@1/2 to B5@0', 'C3@0 to A5@1/2'];
+      expect(slursOf(before.score), expected);
+
+      final after = reopen(before.score);
+      expect(after.warnings, isEmpty);
+      expect(slursOf(after.score), expected);
+    });
+
+    test('that meet on a chord are still two where one of its notes '
+        'begins the second before another ends the first', () {
+      const start = '<slur type="start" number="1"/>';
+      const stop = '<slur type="stop" number="1"/>';
+      final before = read(
+        '<measure number="1">${attributes()}'
+        '${note('C', 4, 12, 'quarter', notations: start)}'
+        '${note('E', 4, 12, 'quarter', notations: start)}'
+        '${note('G', 4, 12, 'quarter', chord: true, notations: stop)}'
+        '${note('C', 5, 24, 'half', notations: stop)}</measure>',
+      );
+      expect(before.warnings, isEmpty);
+      const expected = ['C4@0 to E4@1/4', 'E4@1/4 to C5@1/2'];
+      expect(slursOf(before.score), expected);
+
+      final after = reopen(before.score);
+      expect(after.warnings, isEmpty);
+      expect(slursOf(after.score), expected);
+    });
+
+    test('that lie one over the other are told apart in the file, '
+        'though the score numbers them alike', () {
+      // A slur made in code is number 1 unless it is told otherwise. Two of
+      // that number at once are one slur to whoever reads the file.
+      final chords = [
+        for (final (index, pitch) in ['C4', 'D4', 'E4', 'F4'].indexed)
+          model.Chord(
+            position: model.Fraction(index, 4),
+            rhythm: const model.RhythmicDuration(model.NoteType.quarter),
+            notes: [model.Note(pitch: model.Pitch.parse(pitch))],
+          ),
+      ];
+      final part = model.Part(id: 'P1', name: 'Flute')
+        ..measures.add(model.Measure(number: '1', events: chords))
+        ..spanners.addAll([
+          model.Slur(start: chords[0], end: chords[3]),
+          model.Slur(start: chords[1], end: chords[2]),
+        ]);
+
+      final after = reopen(model.Score(parts: [part]));
+      expect(after.warnings, isEmpty);
+      expect(slursOf(after.score), ['C4@0 to F4@3/4', 'D4@1/4 to E4@1/2']);
+    });
   });
 
   test('a tremolo is written once however often the score is saved', () {
@@ -992,7 +1070,10 @@ A. Composer</credit-words>
 
     test('keeps the words printed on the page', () {
       for (final score in [before, reopen(before).score]) {
-        expect(score.credits, ['Ave Maria', 'Words and Music by\nA. Composer']);
+        expect(
+          [for (final credit in score.credits) credit.text],
+          ['Ave Maria', 'Words and Music by\nA. Composer'],
+        );
       }
     });
 
@@ -1125,4 +1206,218 @@ A. Composer</credit-words>
       expect(direction.sound?.tempo, 96);
     }
   });
+
+  test('an instrument keeps how far from its notes it sounds', () {
+    // As far down as written, also where the file gives the semitones alone
+    // and leaves out how many letter names that is.
+    for (final (diatonic, chromatic, octaves) in [
+      (null, -2, null),
+      (null, -7, null),
+      (null, -12, null),
+      (null, 12, null),
+      (null, 3, null),
+      (null, -2, -1),
+      (-1, -2, null),
+      (-5, -9, -1),
+      (7, 12, null),
+    ]) {
+      final transpose = [
+        if (diatonic != null) '<diatonic>$diatonic</diatonic>',
+        '<chromatic>$chromatic</chromatic>',
+        if (octaves != null) '<octave-change>$octaves</octave-change>',
+      ].join();
+      final before = read(
+        '<measure number="1">'
+        '${attributes(more: '<transpose>$transpose</transpose>')}'
+        '${note('C', 5, 48, 'whole')}</measure>',
+      ).score;
+      model.Interval intervalOf(model.Score score) => score
+          .parts
+          .single
+          .measures
+          .single
+          .attributes
+          .transposes
+          .values
+          .single
+          .interval;
+      expect(
+        intervalOf(before).chromaticSemitones,
+        chromatic + 12 * (octaves ?? 0),
+        reason: transpose,
+      );
+      expect(
+        intervalOf(reopen(before).score),
+        intervalOf(before),
+        reason: transpose,
+      );
+    }
+  });
+
+  group('a size that is no number', () {
+    test('is left out of what is read, and the score can be saved', () {
+      final before = read('''
+<measure number="1">${attributes()}
+  <direction placement="above">
+    <direction-type><words font-size="1e999">dolce</words></direction-type>
+  </direction>
+  <direction placement="above"><direction-type>
+    <metronome><beat-unit>quarter</beat-unit><per-minute>1e999</per-minute>
+    </metronome>
+  </direction-type></direction>
+  ${note('C', 5, 48, 'whole')}
+</measure>''').score;
+      for (final score in [before, reopen(before).score]) {
+        final types = [
+          for (final direction
+              in score.parts.single.measures.single.events
+                  .whereType<model.Direction>())
+            ...direction.types,
+        ];
+        final words = types.whereType<model.WordsDirection>().single;
+        expect((words.text, words.fontSize), ('dolce', null));
+        final metronome = types.whereType<model.MetronomeDirection>().single;
+        expect(metronome.perMinute, isNull);
+      }
+    });
+
+    test('in a score made in code does not keep it from being saved', () {
+      final measure = model.Measure(
+        number: '1',
+        events: [
+          model.Direction(
+            position: model.Fraction.zero,
+            types: const [
+              model.WordsDirection('dolce', fontSize: double.infinity),
+              model.MetronomeDirection(
+                beatUnit: model.NoteType.quarter,
+                perMinute: double.nan,
+              ),
+            ],
+          ),
+          model.Rest.wholeMeasure(measureDuration: model.Fraction(1)),
+        ],
+      );
+      final part = model.Part(id: 'P1', name: 'Flute')..measures.add(measure);
+      final xml = const MusicXmlWriter().write(model.Score(parts: [part]));
+      expect(xml, isNot(contains('font-size')));
+      expect(xml, isNot(contains('NaN')));
+      expect(xml, contains('dolce'));
+    });
+  });
+
+  group('a metronome mark that gives no plain number', () {
+    model.MetronomeDirection metronomeOf(model.Score score) => score
+        .parts
+        .single
+        .measures
+        .single
+        .events
+        .whereType<model.Direction>()
+        .single
+        .types
+        .whereType<model.MetronomeDirection>()
+        .single;
+
+    model.Score marked(String perMinute) => read('''
+<measure number="1">${attributes()}
+  <direction placement="above"><direction-type>
+    <metronome><beat-unit>quarter</beat-unit>
+      <per-minute>$perMinute</per-minute></metronome>
+  </direction-type></direction>
+  ${note('C', 5, 48, 'whole')}
+</measure>''').score;
+
+    test('keeps what it says in place of one', () {
+      for (final said in ['c. 120', '132-144', 'ca. 60 - 66']) {
+        final before = marked(said);
+        for (final score in [before, reopen(before).score]) {
+          final metronome = metronomeOf(score);
+          expect(metronome.perMinute, isNull);
+          expect(metronome.perMinuteText, said);
+        }
+        expect(
+          const MusicXmlWriter().write(before),
+          contains('<per-minute>$said</per-minute>'),
+        );
+      }
+    });
+
+    test('has only the number where it gives one', () {
+      final metronome = metronomeOf(marked(' 96 '));
+      expect(metronome.perMinute, 96);
+      expect(metronome.perMinuteText, isNull);
+    });
+
+    test('is written with all a file must say of one, '
+        'though nothing stands right of its sign', () {
+      // A mark of a note alone is not one the format knows: a program that
+      // checks the file it is given turns it away.
+      final measure = model.Measure(
+        number: '1',
+        events: [
+          model.Direction(
+            position: model.Fraction.zero,
+            types: const [
+              model.MetronomeDirection(beatUnit: model.NoteType.quarter),
+            ],
+          ),
+          model.Rest.wholeMeasure(measureDuration: model.Fraction(1)),
+        ],
+      );
+      final part = model.Part(id: 'P1', name: 'Flute')..measures.add(measure);
+      final score = model.Score(parts: [part]);
+      expect(
+        const MusicXmlWriter().write(score),
+        matches(RegExp(r'<per-minute\s*/>|<per-minute></per-minute>')),
+      );
+      final metronome = metronomeOf(reopen(score).score);
+      expect(metronome.perMinute, isNull);
+      expect(metronome.perMinuteText, isNull);
+    });
+  });
+
+  test(
+    'brackets that end on the same part are written alike at every save',
+    () {
+      // The reader kept them in the order they end in and the writer began
+      // them in the order they were kept: the outer and the inner one changed
+      // places in the file at every save.
+      const part = '''
+<measure number="1"><attributes><divisions>1</divisions></attributes>
+  <note><rest measure="yes"/><duration>4</duration><voice>1</voice></note>
+</measure>''';
+      final score = const MusicXmlReader().read('''
+<score-partwise version="4.0">
+  <part-list>
+    <part-group number="1" type="start">
+      <group-symbol>bracket</group-symbol></part-group>
+    <part-group number="2" type="start">
+      <group-symbol>brace</group-symbol></part-group>
+    <score-part id="P1"><part-name>Violin I</part-name></score-part>
+    <score-part id="P2"><part-name>Violin II</part-name></score-part>
+    <part-group number="2" type="stop"/>
+    <part-group number="1" type="stop"/>
+    <score-part id="P3"><part-name>Viola</part-name></score-part>
+  </part-list>
+  <part id="P1">$part</part><part id="P2">$part</part><part id="P3">$part</part>
+</score-partwise>''');
+      // Outermost first, as the score says they are kept.
+      expect(
+        [for (final group in score.partGroups) (group.number, group.symbol)],
+        [('1', model.GroupSymbol.bracket), ('2', model.GroupSymbol.brace)],
+      );
+      final once = const MusicXmlWriter().write(score);
+      final twice = const MusicXmlWriter().write(
+        const MusicXmlReader().read(once),
+      );
+      expect(twice, once);
+      expect(
+        RegExp(
+          '<part-group type="(start|stop)" number="(.)"',
+        ).allMatches(once).map((match) => '${match[1]} ${match[2]}'),
+        ['start 1', 'start 2', 'stop 2', 'stop 1'],
+      );
+    },
+  );
 }

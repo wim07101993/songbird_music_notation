@@ -4,6 +4,7 @@ import 'package:songbird_score/demo.dart';
 import 'package:songbird_score/songbird_score.dart';
 
 import 'support/showcase.dart';
+import 'support/snippet.dart';
 
 /// Braces, brackets, barlines, endings and the rest of the furniture
 /// a system is built from.
@@ -751,5 +752,36 @@ void main() {
         }
       }
     });
+  });
+
+  test('a staff of one line has barlines that are seen', () {
+    // A barline runs from the top line of its staff to the bottom one, and
+    // on the one line of a percussion part those are the same: nothing was
+    // drawn of it. It reaches a space to either side of the line.
+    final staff = LayoutEngine(font: font)
+        .layout(
+          scoreOfMeasures('''
+<measure number="1"><attributes><divisions>4</divisions>
+  <time><beats>4</beats><beat-type>4</beat-type></time>
+  <clef><sign>percussion</sign></clef>
+  <staff-details><staff-lines>1</staff-lines></staff-details></attributes>
+  $restMeasureXml</measure>
+<measure number="2">$restMeasureXml</measure>
+'''),
+          width: 80,
+        )
+        .systems
+        .single
+        .staves
+        .single;
+    final barlines = staff.elements.whereType<LineElement>().where(
+      (element) => element.role == ElementRole.barline,
+    );
+    expect(barlines, isNotEmpty);
+    final line = staff.geometry.lineY(1);
+    for (final barline in barlines) {
+      expect(barline.from.dy, line - 1);
+      expect(barline.to.dy, line + 1);
+    }
   });
 }
