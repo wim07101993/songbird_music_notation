@@ -1,3 +1,10 @@
+## Unreleased
+
+- `renderScoreToImage` and `renderScoreToPng` paint the background up to the
+  edges of the picture. The last row and column of pixels were partly
+  see-through, a thin line on a dark background, where the layout did not end
+  on a whole pixel.
+
 ## 0.3.0
 
 - New `renderScoreToPdf`: a score engraved on sheets of a `PaperSize`, as the
