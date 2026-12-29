@@ -589,15 +589,20 @@ Future<ui.Image> renderScoreToImage({
     layout.size.width * staffSpace,
     layout.size.height * staffSpace,
   );
-  final canvas = Canvas(recorder, Offset.zero & size);
-  canvas.drawRect(Offset.zero & size, Paint()..color = style.colors.background);
+  final width = size.width.ceil();
+  final height = size.height.ceil();
+  // The paper is as large as the picture and not as the layout, which mostly
+  // ends between two pixels: the last ones would be partly see-through.
+  final paper = Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
+  final canvas = Canvas(recorder, paper);
+  canvas.drawRect(paper, Paint()..color = style.colors.background);
   ScorePainter(
     layout: layout,
     font: font,
     style: style,
     staffSpace: staffSpace,
   ).paint(canvas, size);
-  return recorder.endRecording().toImage(size.width.ceil(), size.height.ceil());
+  return recorder.endRecording().toImage(width, height);
 }
 
 /// Renders a layout to the bytes of a PNG file, [staffSpace] pixels to a

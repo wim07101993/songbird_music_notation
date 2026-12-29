@@ -31,6 +31,25 @@ void main() {
     style = EngravingStyle.fromFont(font);
   });
 
+  test('the paper reaches the edges of a picture that ends between two '
+      'pixels', () async {
+    final image = await renderScoreToImage(
+      layout: ScoreLayout(
+        score: Score(),
+        systems: const [],
+        headerElements: const [],
+        size: const Size(10.04, 8.04),
+        staffSpace: 1,
+      ),
+      font: font,
+      style: style,
+      staffSpace: 10,
+    );
+    expect((image.width, image.height), (101, 81));
+    final pixels = (await image.toByteData())!.buffer.asUint8List();
+    expect(pixels, everyElement(255));
+  });
+
   /// Paints [elements] on their own and returns the rows that carry ink,
   /// in staff spaces.
   Future<({double top, double bottom})> inkOf(
